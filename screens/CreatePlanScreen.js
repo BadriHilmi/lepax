@@ -1,7 +1,8 @@
 // screens/CreatePlanScreen.js
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useState, useRef, useEffect } from "react";
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
   Alert,
   Platform,
   ScrollView,
@@ -12,24 +13,36 @@ import {
   View,
   StatusBar,
 } from "react-native";
-import { addDoc, collection, serverTimestamp } from "firebase/firestore";
+import { usePreventRemove } from "@react-navigation/native";
+import { savePlan, linkOK } from "../firebase/plans";
+import { usePlans } from "../context/PlansContext";
+import { useToast } from "../context/ToastContext";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { VibeIcon } from "../components/VibeTag";
+import {
+  Monitor,
+  MapPin,
+  ArrowUp,
+  ArrowDown,
+  Check,
+} from "lucide-react-native";
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
-import { C, Typography, VIBES, Families, Brutalist } from "../constants/theme";
+import { C, VIBE_COLORS, VIBES, Families, Brutalist } from "../constants/theme";
 import DatePickerInput from "../components/DatePickerInput";
-import MapPicker from "../components/MapPicker";
+import QuickPlan from "../components/QuickPlan";
+import SpotPicker from "../components/SpotPicker";
 import FormField from "../components/FormField";
 import AppIcon from "../components/AppIcon";
 import DateTimePickerModal from "react-native-modal-datetime-picker";
-import { formatTimeDisplay } from "../utils/date";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const VISIBILITY_OPTIONS = [
   {
     value: "private",
-    label: "Just me",
-    desc: "Invite people manually",
+    label: "Invite only",
+    desc: "Just you and the people you invite",
     icon: "lock",
   },
   {
@@ -49,13 +62,9 @@ const VISIBILITY_OPTIONS = [
 const STEPS = [
   "Who can see it?",
   "When and where?",
-  "Build the itinerary",
+  "Itinerary · Optional",
   "Set the vibe",
 ];
-
-const MALAYSIA_BIAS = { lat: 3.139, lng: 101.6869 };
-const PHOTON_DEBOUNCE_MS = 450;
-const PHOTON_LIMIT = 5;
 
 const makeStopId = () => Math.random().toString(36).slice(2, 8);
 const makeStop = () => ({
@@ -65,219 +74,87 @@ const makeStop = () => ({
   location: "",
 });
 
-// ─── Photon geocoder (pure, no state) ────────────────────────────────────────
-
-async function fetchPhoton(query, signal) {
-  const url =
-    "https://photon.komoot.io/api/?" +
-    `q=${encodeURIComponent(query)}` +
-    `&limit=${PHOTON_LIMIT}` +
-    "&lang=en" +
-    `&lat=${MALAYSIA_BIAS.lat}` +
-    `&lon=${MALAYSIA_BIAS.lng}`;
-
-  const res = await fetch(url, {
-    headers: { Accept: "application/json" },
-    signal,
-  });
-  if (!res.ok) throw new Error(`Photon ${res.status}`);
-
-  const data = await res.json();
-  const features = Array.isArray(data?.features) ? data.features : [];
-
-  return features
-    .map((feature) => {
-      const coords = feature?.geometry?.coordinates;
-      const props = feature?.properties ?? {};
-
-      if (
-        !Array.isArray(coords) ||
-        coords.length < 2 ||
-        typeof coords[0] !== "number" ||
-        typeof coords[1] !== "number"
-      )
-        return null;
-
-      const parts = [
-        props.name,
-        props.street,
-        props.city ?? props.county ?? props.state,
-        props.postcode,
-        props.country,
-      ].filter(Boolean);
-
-      return {
-        id: `${props.osm_id ?? ""}-${props.osm_type ?? ""}-${coords[0]}-${
-          coords[1]
-        }`,
-        label: parts.join(", ") || "",
-        latitude: coords[1],
-        longitude: coords[0],
-      };
-    })
-    .filter(Boolean);
-}
-
 // ─── Screen ───────────────────────────────────────────────────────────────────
 
-export default function CreatePlanScreen({ navigation }) {
-  const { user, profile } = useAuth();
-
+export default function CreatePlanScreen({ navigation, route }) {
+  const { profile, user } = useAuth();
+  const { friends } = usePlans();
+  const { showToast } = useToast();
+  const insets = useSafeAreaInsets();
+  const { edit, copy, invite } = route.params ?? {};
+  const initial = edit || copy || {};
+  const [quickApplied, setQuickApplied] = useState(false);
+  const [quickTyping, setQuickTyping] = useState(false);
+  const formScroll = useRef(null);
+  const showQuickInput = () => {
+    formScroll.current?.scrollTo({ y: 0, animated: false });
+  };
   const [step, setStep] = useState(1);
   const [saving, setSaving] = useState(false);
-
-  // Step 1
-  const [visibility, setVisibility] = useState("friends");
-
-  // Step 2
-  const [title, setTitle] = useState("");
-  const [date, setDate] = useState(null);
-  const [location, setLocation] = useState("");
-  const [locationCoord, setLocationCoord] = useState(null);
-
-  // Step 2 – geocoder UI state
-  const [geocoding, setGeocoding] = useState(false);
-  const [locationResults, setLocationResults] = useState([]);
-  const [showSuggestions, setShowSuggestions] = useState(false);
-
-  // Step 3
-  const [itinerary, setItinerary] = useState([makeStop()]);
-
-  // Step 4
-  const [selectedVibes, setSelectedVibes] = useState([]);
-
-  // ── Refs ──────────────────────────────────────────────────────────────────
-  const debounceRef = useRef(null);
-  const abortRef = useRef(null); // AbortController for in-flight fetch
-
-  // ── Cleanup on unmount ────────────────────────────────────────────────────
-  useEffect(() => {
-    return () => {
-      clearTimeout(debounceRef.current);
-      abortRef.current?.abort();
-    };
-  }, []);
-
-  // ── Geocoder ──────────────────────────────────────────────────────────────
-
-  const runSearch = useCallback(async (query) => {
-    // Cancel any in-flight request
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    const trimmed = query.trim();
-    if (!trimmed) {
-      setLocationResults([]);
-      setShowSuggestions(false);
-      setGeocoding(false);
-      return [];
-    }
-
-    setGeocoding(true);
-    try {
-      const results = await fetchPhoton(trimmed, controller.signal);
-      setLocationResults(results);
-      setShowSuggestions(results.length > 0);
-      return results;
-    } catch (err) {
-      if (err.name !== "AbortError") {
-        console.error("Photon error:", err);
-        setLocationResults([]);
-        setShowSuggestions(false);
-      }
-      return [];
-    } finally {
-      if (abortRef.current === controller) {
-        setGeocoding(false);
-      }
-    }
-  }, []);
-
-  // Debounced search on location text change
-  useEffect(() => {
-    if (step !== 2) return;
-    clearTimeout(debounceRef.current);
-
-    if (!location.trim()) {
-      setLocationResults([]);
-      setShowSuggestions(false);
-      return;
-    }
-
-    debounceRef.current = setTimeout(
-      () => runSearch(location),
-      PHOTON_DEBOUNCE_MS
-    );
-    return () => clearTimeout(debounceRef.current);
-  }, [location, step, runSearch]);
-
-  const handleLocationChange = useCallback(
-    (text) => {
-      setLocation(text);
-      if (!text.trim()) {
-        setLocationCoord(null);
-        setShowSuggestions(false);
-      } else if (locationResults.length > 0) {
-        setShowSuggestions(true);
-      }
-    },
-    [locationResults.length]
+  const [visibility, setVisibility] = useState(
+    edit?.draftAudience ||
+      edit?.visibility ||
+      (invite || copy ? "private" : "friends"),
   );
-
-  const handleSelectSuggestion = useCallback((item) => {
-    setLocation(item.label);
-    setLocationCoord({ latitude: item.latitude, longitude: item.longitude });
-    setLocationResults([]);
-    setShowSuggestions(false);
-  }, []);
-
-  // "Use first result" — runs an immediate (non-debounced) search
-  const handleUseFirstResult = useCallback(async () => {
-    if (!location.trim()) {
-      Alert.alert("Missing location", "Enter a location name first.");
-      return;
-    }
-    clearTimeout(debounceRef.current); // cancel pending debounce
-    const results = await runSearch(location);
-    const first = results[0];
-
-    if (first) {
-      setLocation(first.label);
-      setLocationCoord({
-        latitude: first.latitude,
-        longitude: first.longitude,
-      });
-      setLocationResults([]);
-      setShowSuggestions(false);
-    } else {
-      Alert.alert("Location not found", "Try a more specific place or venue.");
-    }
-  }, [location, runSearch]);
-
-  const handleMapPick = useCallback((coord) => {
-    setLocationCoord(coord);
-    setShowSuggestions(false);
-  }, []);
-
-  // ── Itinerary ─────────────────────────────────────────────────────────────
+  const [invited, setInvited] = useState(
+    edit
+      ? (edit.date ? edit.invited : edit.draftInvited) || []
+      : invite
+        ? [invite.uid]
+        : [],
+  );
+  const [title, setTitle] = useState(initial.title || "");
+  const [date, setDate] = useState(() =>
+    edit && (edit.date || edit.draftDate)
+      ? new Date(edit.date || edit.draftDate)
+      : null,
+  );
+  const [online, setOnline] = useState(initial.mode === "online");
+  const [platform, setPlatform] = useState(
+    initial.mode === "online" ? initial.location : "Discord",
+  );
+  const [link, setLink] = useState(edit?.link || "");
+  const [location, setLocation] = useState(
+    initial.mode === "online" ? "" : initial.location || "",
+  );
+  const [locationCoord, setLocationCoord] = useState(
+    initial.locationCoord || null,
+  );
+  const [manualPin, setManualPin] = useState(false);
+  const [budget, setBudget] = useState(String(initial.budget || ""));
+  const [capacity, setCapacity] = useState(String(initial.capacity || ""));
+  const [itinerary, setItinerary] = useState(() =>
+    (initial.itinerary || []).map((stop) => ({ ...makeStop(), ...stop })),
+  );
+  const [selectedVibes, setSelectedVibes] = useState(initial.vibes || []);
+  const guests = [...friends];
+  if (invite && !guests.some((p) => p.uid === invite.uid)) guests.push(invite);
+  const place = online ? platform : location;
+  function moveStop(i, delta) {
+    setItinerary((old) => {
+      const rows = [...old];
+      const [row] = rows.splice(i, 1);
+      rows.splice(i + delta, 0, row);
+      return rows;
+    });
+  }
 
   const updateStop = useCallback(
     (id, field, val) =>
       setItinerary((prev) =>
-        prev.map((item) => (item.id === id ? { ...item, [field]: val } : item))
+        prev.map((item) => (item.id === id ? { ...item, [field]: val } : item)),
       ),
-    []
+    [],
   );
 
   const removeStop = useCallback(
     (id) => setItinerary((prev) => prev.filter((item) => item.id !== id)),
-    []
+    [],
   );
 
   const addStop = useCallback(
     () => setItinerary((prev) => [...prev, makeStop()]),
-    []
+    [],
   );
 
   // ── Vibes ─────────────────────────────────────────────────────────────────
@@ -288,68 +165,161 @@ export default function CreatePlanScreen({ navigation }) {
         prev.includes(v)
           ? prev.filter((x) => x !== v)
           : prev.length < 3
-          ? [...prev, v]
-          : prev
+            ? [...prev, v]
+            : prev,
       ),
-    []
+    [],
   );
 
-  // ── Validation ────────────────────────────────────────────────────────────
-
-  const canNext = useMemo(() => {
-    if (step === 1) return true; // visibility always has a default
-    if (step === 2) return !!(title.trim() && date !== null && location.trim());
-    if (step === 3) return itinerary.some((x) => x.activity.trim());
-    return true;
-  }, [step, title, date, location, itinerary]);
-
-  // ── Submit ────────────────────────────────────────────────────────────────
-
-  const handleSubmit = useCallback(async () => {
+  const snapshot = JSON.stringify([
+    title,
+    date,
+    visibility,
+    invited,
+    platform,
+    online,
+    link,
+    location,
+    locationCoord,
+    budget,
+    capacity,
+    itinerary,
+    selectedVibes,
+  ]);
+  const original = useRef(snapshot);
+  function applyQuick(plan) {
+    function fill() {
+      setTitle(plan.title);
+      setOnline(plan.online);
+      setPlatform(plan.online ? plan.location : "Discord");
+      setLocation(plan.online ? "" : plan.location);
+      setLocationCoord(plan.pin);
+      setManualPin(false);
+      setLink("");
+      setDate(plan.date);
+      setBudget(plan.budget);
+      setSelectedVibes(plan.vibes);
+      setItinerary(plan.itinerary.map((row) => ({ ...makeStop(), ...row })));
+      if (plan.guests.length) {
+        setVisibility("private");
+        setInvited((previous) => [
+          ...new Set([...previous, ...plan.guests.map((f) => f.uid)]),
+        ]);
+      }
+      setQuickApplied(true);
+      showToast("Details filled. Review your audience and guests.", "success");
+    }
+    if (
+      title ||
+      date ||
+      location ||
+      link ||
+      budget ||
+      itinerary.length ||
+      selectedVibes.length ||
+      online
+    ) {
+      Alert.alert(
+        "Replace plan details?",
+        "This replaces your activity, date, place, budget, stops and vibes. Existing guests stay selected.",
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Replace", onPress: fill },
+        ],
+      );
+    } else fill();
+  }
+  const [completed, setCompleted] = useState(null);
+  usePreventRemove(!completed && snapshot !== original.current, ({ data }) => {
+    if (saving) return;
+    Alert.alert("Discard changes?", "Your unsaved changes will be lost.", [
+      { text: "Keep editing", style: "cancel" },
+      {
+        text: "Discard",
+        style: "destructive",
+        onPress: () => navigation.dispatch(data.action),
+      },
+    ]);
+  });
+  const hasStops = itinerary.some((x) => x.activity.trim());
+  const validDetails =
+    title.trim() && date && place.trim() && (!online || linkOK(link.trim()));
+  const canNext =
+    step === 2
+      ? !!validDetails
+      : step !== 3 ||
+        itinerary.every(
+          (x) => x.activity.trim() || (!x.time && !x.location.trim()),
+        );
+  const source = copy
+    ? { planId: copy.id, hostUsername: copy.hostUsername }
+    : edit?.forkedFrom;
+  async function submit(draft = false) {
+    if (saving || completed) return;
+    if (
+      capacity &&
+      (!Number.isInteger(Number(capacity)) || Number(capacity) < 1)
+    )
+      return Alert.alert("Use a whole number for the group size.");
+    if (budget && !/^\d+(\.\d{1,2})?$/.test(budget))
+      return Alert.alert("Check the budget in RM.");
     setSaving(true);
     try {
-      await addDoc(collection(db, "plans"), {
-        title: title.trim(),
-        date: date ? date.toISOString() : "",
-        location: location.trim(),
-        locationCoord: locationCoord ?? null,
-        visibility,
-        vibes: selectedVibes,
-        itinerary: itinerary
-          .filter((x) => x.activity.trim())
-          .map(({ id, ...rest }) => rest), // strip client-only id before saving
-        hostId: user.uid,
-        hostUsername: profile.username,
-        hostAvatarUrl: profile.avatarUrl ?? "",
-        joinedBy: [user.uid],
-        forks: 0,
-        createdAt: serverTimestamp(),
-      });
-      navigation.goBack();
+      const id = await savePlan(
+        db,
+        profile,
+        {
+          title,
+          date,
+          location: place,
+          locationCoord,
+          visibility,
+          link,
+          mode: online ? "online" : "inPerson",
+          itinerary,
+          vibes: selectedVibes,
+          invited,
+          budget,
+          capacity: Number(capacity),
+        },
+        { editId: edit?.id, source, draft },
+      );
+      showToast(
+        draft
+          ? "Draft saved"
+          : edit?.date
+            ? "Plan updated"
+            : "Jom! Plan posted",
+        "success",
+      );
+      setCompleted(id);
     } catch (err) {
-      Alert.alert("Error saving plan", err.message);
+      Alert.alert(
+        "Couldn't save plan",
+        err.code ? "Check your connection and try again." : err.message,
+      );
     } finally {
       setSaving(false);
     }
-  }, [
-    title,
-    date,
-    location,
-    locationCoord,
-    visibility,
-    selectedVibes,
-    itinerary,
-    user,
-    profile,
-    navigation,
-  ]);
+  }
+
+  useEffect(() => {
+    if (!completed) return;
+    if (edit) navigation.goBack();
+    else navigation.replace("PlanDetail", { planId: completed });
+  }, [completed, navigation, edit]);
 
   // ── Render ────────────────────────────────────────────────────────────────
 
   return (
-    <View style={styles.root}>
+    // Android already resizes the window when the keyboard opens.
+    <KeyboardAvoidingView
+      style={styles.root}
+      enabled={Platform.OS === "ios"}
+      behavior="padding"
+    >
       {/* Nav */}
-      <View style={styles.navBar}>
+      <View style={[styles.navBar, { paddingTop: insets.top + 12 }]}>
         <TouchableOpacity
           onPress={() =>
             step > 1 ? setStep((s) => s - 1) : navigation.goBack()
@@ -358,7 +328,9 @@ export default function CreatePlanScreen({ navigation }) {
         >
           <Text style={styles.back}>{step > 1 ? "← Back" : "Cancel"}</Text>
         </TouchableOpacity>
-        <Text style={styles.navTitle}>New plan</Text>
+        <Text style={styles.navTitle}>
+          {edit ? "Edit plan" : copy ? "Copy plan" : "New plan"}
+        </Text>
         <Text style={styles.stepCount}>
           {step}/{STEPS.length}
         </Text>
@@ -375,33 +347,106 @@ export default function CreatePlanScreen({ navigation }) {
       </View>
 
       <ScrollView
+        key={step}
+        ref={formScroll}
+        style={{ flex: 1 }}
+        onKeyboardDidShow={() => {
+          if (step === 1 && !edit && !copy && !quickApplied) {
+            setQuickTyping(true);
+            showQuickInput();
+          }
+        }}
+        onKeyboardDidHide={() => setQuickTyping(false)}
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
+        {step === 1 && !edit && !copy && !quickApplied && (
+          <QuickPlan
+            uid={user.uid}
+            friends={guests}
+            onApply={applyQuick}
+            onInputFocus={showQuickInput}
+          />
+        )}
         <Text style={styles.stepTitle}>{STEPS[step - 1]}</Text>
 
         {step === 1 && (
-          <StepVisibility visibility={visibility} onSelect={setVisibility} />
+          <View style={styles.form}>
+            <StepVisibility visibility={visibility} onSelect={setVisibility} />
+            <Text style={styles.fieldLabel}>
+              Invite people · {invited.length} selected
+            </Text>
+            {guests.length ? (
+              <View style={styles.vibeGrid}>
+                {guests.map((person) => (
+                  <TouchableOpacity
+                    key={person.uid}
+                    style={[
+                      styles.choice,
+                      invited.includes(person.uid) && styles.chosen,
+                    ]}
+                    onPress={() =>
+                      setInvited((ids) =>
+                        ids.includes(person.uid)
+                          ? ids.filter((id) => id !== person.uid)
+                          : [...ids, person.uid],
+                      )
+                    }
+                  >
+                    <Text style={styles.fieldLabel}>
+                      {invited.includes(person.uid) ? "✓ " : ""}@
+                      {person.username}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            ) : (
+              <TouchableOpacity
+                onPress={() => navigation.navigate("AddFriend")}
+              >
+                <Text style={styles.back}>Find friends to invite →</Text>
+              </TouchableOpacity>
+            )}
+            {invited.some((id) => !guests.some((p) => p.uid === id)) && (
+              <TouchableOpacity
+                onPress={() =>
+                  setInvited((ids) =>
+                    ids.filter((id) => guests.some((p) => p.uid === id)),
+                  )
+                }
+              >
+                <Text style={styles.back}>
+                  Remove invitations outside your friend list
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
         )}
 
         {step === 2 && (
           <StepDetails
+            online={online}
+            setOnline={setOnline}
+            platform={platform}
+            setPlatform={setPlatform}
+            link={link}
+            setLink={setLink}
+            budget={budget}
+            setBudget={setBudget}
+            capacity={capacity}
+            setCapacity={setCapacity}
             title={title}
             onTitleChange={setTitle}
             date={date}
             onDateChange={setDate}
             location={location}
-            onLocationChange={handleLocationChange}
             locationCoord={locationCoord}
-            geocoding={geocoding}
-            locationResults={locationResults}
-            showSuggestions={showSuggestions}
-            onSelectSuggestion={handleSelectSuggestion}
-            onUseFirstResult={handleUseFirstResult}
-            onMapPick={handleMapPick}
-            onLocationFocus={() => {
-              if (locationResults.length > 0) setShowSuggestions(true);
+            manualPin={manualPin}
+            onChange={(label, pin, manual = false) => {
+              setLocation(label);
+              setLocationCoord(pin);
+              setManualPin(manual);
             }}
           />
         )}
@@ -412,40 +457,89 @@ export default function CreatePlanScreen({ navigation }) {
             onUpdate={updateStop}
             onRemove={removeStop}
             onAdd={addStop}
-            mainLocation={location}
+            mainLocation={place}
+            onMove={moveStop}
+            online={online}
+            date={date}
           />
         )}
 
         {step === 4 && (
-          <StepVibes selectedVibes={selectedVibes} onToggle={toggleVibe} />
+          <View style={styles.form}>
+            <View style={styles.stopCardBody}>
+              <Text style={styles.back}>
+                {online ? "ONLINE" : "IN PERSON"} · {visibility.toUpperCase()}
+              </Text>
+              <Text style={styles.stepTitle}>{title}</Text>
+              <Text style={styles.fieldLabel}>
+                {date?.toLocaleString()} · {place}
+              </Text>
+              <Text style={styles.vibeHint}>
+                {hasStops
+                  ? itinerary.filter((x) => x.activity.trim()).length + " stops"
+                  : "Just hanging out"}{" "}
+                · {invited.length} invited
+              </Text>
+            </View>
+            <StepVibes selectedVibes={selectedVibes} onToggle={toggleVibe} />
+          </View>
         )}
       </ScrollView>
 
       {/* Footer CTA */}
-      <View style={styles.footer}>
-        {step < STEPS.length ? (
-          <TouchableOpacity
-            style={[styles.nextBtn, !canNext && styles.nextBtnDisabled]}
-            onPress={() => setStep((s) => s + 1)}
-            disabled={!canNext}
-          >
-            <Text style={styles.nextBtnText}>Continue</Text>
-          </TouchableOpacity>
-        ) : (
-          <TouchableOpacity
-            style={[styles.nextBtn, saving && styles.nextBtnDisabled]}
-            onPress={handleSubmit}
-            disabled={saving}
-          >
-            {saving ? (
-              <ActivityIndicator color={C.surface} />
-            ) : (
-              <Text style={styles.nextBtnText}>Post plan</Text>
-            )}
-          </TouchableOpacity>
-        )}
-      </View>
-    </View>
+      {!(step === 1 && quickTyping && !quickApplied) && (
+        <View
+          style={[
+            styles.footer,
+            {
+              paddingBottom: Math.max(12, insets.bottom),
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 12,
+            },
+          ]}
+        >
+          {!edit?.date && (
+            <TouchableOpacity
+              disabled={saving}
+              onPress={() => submit(true)}
+              style={{ paddingVertical: 12 }}
+            >
+              <Text style={styles.back}>Save draft</Text>
+            </TouchableOpacity>
+          )}
+          {step < STEPS.length ? (
+            <TouchableOpacity
+              style={[styles.nextBtn, !canNext && styles.nextBtnDisabled]}
+              onPress={() =>
+                step === 2 && date <= new Date()
+                  ? Alert.alert("Pick a future date and time")
+                  : setStep((s) => s + 1)
+              }
+              disabled={!canNext || saving}
+            >
+              <Text style={styles.nextBtnText}>
+                {step === 3 && !hasStops ? "Skip itinerary →" : "Continue"}
+              </Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              style={[styles.nextBtn, saving && styles.nextBtnDisabled]}
+              onPress={() => submit(false)}
+              disabled={saving}
+            >
+              {saving ? (
+                <ActivityIndicator color={C.surface} />
+              ) : (
+                <Text style={styles.nextBtnText}>
+                  {edit?.date ? "Save changes" : "Post plan"}
+                </Text>
+              )}
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
+    </KeyboardAvoidingView>
   );
 }
 
@@ -502,20 +596,24 @@ function StepVisibility({ visibility, onSelect }) {
 }
 
 function StepDetails({
+  online,
+  setOnline,
+  platform,
+  setPlatform,
+  link,
+  setLink,
+  budget,
+  setBudget,
+  capacity,
+  setCapacity,
   title,
   onTitleChange,
   date,
   onDateChange,
   location,
-  onLocationChange,
-  onLocationFocus,
   locationCoord,
-  geocoding,
-  locationResults,
-  showSuggestions,
-  onSelectSuggestion,
-  onUseFirstResult,
-  onMapPick,
+  manualPin,
+  onChange,
 }) {
   return (
     <View style={styles.form}>
@@ -539,253 +637,256 @@ function StepDetails({
         placeholder="Pick a date and time"
       />
 
-      <FormField label="Location name" labelStyle={styles.fieldLabel}>
-        <TextInput
-          style={styles.input}
-          placeholder="e.g. Genting Highlands"
-          placeholderTextColor={C.muted}
-          value={location}
-          onChangeText={onLocationChange}
-          onFocus={onLocationFocus}
-          onSubmitEditing={onUseFirstResult}
-          returnKeyType="search"
-          autoCorrect={false}
-          autoCapitalize="words"
-        />
-
-        {geocoding && (
-          <View style={styles.inlineSearchState}>
-            <ActivityIndicator size="small" color={C.primary} />
-            <Text style={styles.inlineSearchText}>Searching…</Text>
-          </View>
-        )}
-
-        {showSuggestions && locationResults.length > 0 && (
-          <View style={styles.suggestions}>
-            {locationResults.map((item, idx) => (
+      <View style={styles.vibeGrid}>
+        {["Today", "Tomorrow", "Weekend"].map((label, i) => (
+          <TouchableOpacity
+            key={label}
+            style={styles.choice}
+            onPress={() => {
+              const next = new Date();
+              next.setDate(
+                next.getDate() + (i === 2 ? (6 - next.getDay() + 7) % 7 : i),
+              );
+              next.setHours(20, 0, 0, 0);
+              if (next <= new Date()) next.setTime(Date.now() + 3600000);
+              onDateChange(next);
+            }}
+          >
+            <Text style={styles.fieldLabel}>{label}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+      <View style={{ flexDirection: "row", gap: 10 }}>
+        {[false, true].map((value) => (
+          <TouchableOpacity
+            key={String(value)}
+            style={[
+              styles.choice,
+              { flex: 1 },
+              online === value && styles.chosen,
+            ]}
+            onPress={() => setOnline(value)}
+          >
+            {value ? (
+              <Monitor size={19} color={C.ink} />
+            ) : (
+              <MapPin size={19} color={C.ink} />
+            )}
+            <Text style={styles.fieldLabel}>
+              {value ? "Online" : "In person"}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+      {online ? (
+        <View style={styles.stopCardBody}>
+          <Text style={styles.visLabel}>Where are we logging in?</Text>
+          <View style={styles.vibeGrid}>
+            {["Discord", "Google Meet", "Zoom", "WhatsApp"].map((app) => (
               <TouchableOpacity
-                key={item.id}
-                style={[
-                  styles.suggestionItem,
-                  idx === locationResults.length - 1 &&
-                    styles.suggestionItemLast,
-                ]}
-                activeOpacity={0.8}
-                onPress={() => onSelectSuggestion(item)}
+                key={app}
+                style={[styles.choice, platform === app && styles.chosen]}
+                onPress={() => {
+                  if (platform !== app) setLink("");
+                  setPlatform(app);
+                }}
               >
-                <Text style={styles.suggestionTitle} numberOfLines={2}>
-                  {item.label}
-                </Text>
+                <Text style={styles.fieldLabel}>{app}</Text>
               </TouchableOpacity>
             ))}
           </View>
-        )}
-      </FormField>
-
-      <TouchableOpacity
-        style={[styles.findBtn, geocoding && styles.findBtnDisabled]}
-        onPress={onUseFirstResult}
-        disabled={geocoding}
-      >
-        {geocoding ? (
-          <ActivityIndicator color={C.surface} />
-        ) : (
-          <View style={styles.findBtnContent}>
-            <AppIcon name="navigation" size={17} color={C.surface} />
-            <Text style={styles.findBtnText}>Use first result</Text>
-          </View>
-        )}
-      </TouchableOpacity>
-
-      <FormField label="Pin on map" labelStyle={styles.fieldLabel}>
-        <MapPicker
-          mode="pick"
-          initialCoord={locationCoord}
-          showUserLoc
-          height={220}
-          markerTitle={location || "Plan location"}
-          onLocationPick={onMapPick}
+          <TextInput
+            style={styles.input}
+            placeholder="Platform or channel"
+            value={platform}
+            onChangeText={setPlatform}
+          />
+          <TextInput
+            style={styles.input}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            placeholder="https://… (optional)"
+            value={link}
+            onChangeText={setLink}
+          />
+          <Text style={styles.vibeHint}>
+            {linkOK(link.trim())
+              ? "Only add a link you're comfortable sharing. Leave private invites out."
+              : "Use an https:// link."}
+          </Text>
+        </View>
+      ) : (
+        <SpotPicker
+          location={location}
+          coord={locationCoord}
+          manualPin={manualPin}
+          onChange={onChange}
         />
-      </FormField>
-
-      {!!locationCoord && (
-        <Text style={styles.coordHint}>
-          {locationCoord.latitude.toFixed(5)},{" "}
-          {locationCoord.longitude.toFixed(5)}
-        </Text>
       )}
+      <View style={{ flexDirection: "row", gap: 12 }}>
+        <FormField
+          containerStyle={{ flex: 1 }}
+          label="RM per person"
+          labelStyle={styles.fieldLabel}
+        >
+          <TextInput
+            style={styles.input}
+            placeholder="Optional"
+            keyboardType="decimal-pad"
+            value={budget}
+            onChangeText={setBudget}
+          />
+        </FormField>
+        <FormField
+          containerStyle={{ flex: 1 }}
+          label="Max including you"
+          labelStyle={styles.fieldLabel}
+        >
+          <TextInput
+            style={styles.input}
+            placeholder="No limit"
+            keyboardType="number-pad"
+            value={capacity}
+            onChangeText={setCapacity}
+          />
+        </FormField>
+      </View>
     </View>
   );
 }
 
-function StepItinerary({ itinerary, onUpdate, onRemove, onAdd, mainLocation }) {
-  const [activeStopId, setActiveStopId] = useState(null);
-
-  const parseTimeToMinutes = (timeStr) => {
-    if (!timeStr) return null;
-    const cleanStr = timeStr.trim().toUpperCase();
-
-    // 1. Matches "8 AM", "12 PM", "08 AM", etc.
-    const hourAmPmRegex = /^(\d+)\s*(AM|PM)$/;
-    const matchHourAmPm = cleanStr.match(hourAmPmRegex);
-    if (matchHourAmPm) {
-      let hours = parseInt(matchHourAmPm[1], 10);
-      const ampm = matchHourAmPm[2];
-      if (ampm === "PM" && hours < 12) hours += 12;
-      if (ampm === "AM" && hours === 12) hours = 0;
-      return hours * 60;
-    }
-
-    // 2. Matches "8:30 AM", "12:00 PM", etc.
-    const fullAmPmRegex = /^(\d+):(\d+)\s*(AM|PM)$/;
-    const matchFullAmPm = cleanStr.match(fullAmPmRegex);
-    if (matchFullAmPm) {
-      let hours = parseInt(matchFullAmPm[1], 10);
-      const minutes = parseInt(matchFullAmPm[2], 10);
-      const ampm = matchFullAmPm[3];
-      if (ampm === "PM" && hours < 12) hours += 12;
-      if (ampm === "AM" && hours === 12) hours = 0;
-      return hours * 60 + minutes;
-    }
-
-    // 3. Matches "14:30", "08:00", etc. (24h)
-    const regex24 = /^(\d+):(\d+)$/;
-    const match24 = cleanStr.match(regex24);
-    if (match24) {
-      const hours = parseInt(match24[1], 10);
-      const minutes = parseInt(match24[2], 10);
-      return hours * 60 + minutes;
-    }
-
-    return null;
-  };
-
-  const getInitialPickerDate = () => {
-    if (!activeStopId) return new Date();
-    const index = itinerary.findIndex((item) => item.id === activeStopId);
-    let referenceTimeStr = null;
-    for (let j = index - 1; j >= 0; j--) {
-      if (itinerary[j].time) {
-        referenceTimeStr = itinerary[j].time;
-        break;
-      }
-    }
-    const d = new Date();
-    d.setMinutes(0, 0, 0);
-    if (referenceTimeStr) {
-      const parsed = parseTimeToMinutes(referenceTimeStr);
-      if (parsed !== null) {
-        const hours = Math.floor(parsed / 60);
-        d.setHours(hours, 0, 0, 0);
-        return d;
-      }
-    }
-    return d;
-  };
-
-  const handleTimeConfirm = (date) => {
-    if (activeStopId) {
-      date.setMinutes(0, 0, 0);
-      let hours = date.getHours();
-      const ampm = hours >= 12 ? "PM" : "AM";
-      hours = hours % 12;
-      hours = hours ? hours : 12;
-      const formattedTime = `${hours} ${ampm}`;
-      onUpdate(activeStopId, "time", formattedTime);
-    }
-    setActiveStopId(null);
-  };
-
+function StepItinerary({
+  itinerary,
+  onUpdate,
+  onRemove,
+  onAdd,
+  onMove,
+  mainLocation,
+  online,
+  date,
+}) {
+  const [active, setActive] = useState(null);
+  const current = itinerary.find((item) => item.id === active);
+  const initial = new Date(date || Date.now());
+  const time = current?.time?.match(/^(\d+)(?::(\d+))?\s*(AM|PM)?$/i);
+  if (time)
+    initial.setHours(
+      time[3]
+        ? (Number(time[1]) % 12) + (time[3].toUpperCase() === "PM" ? 12 : 0)
+        : Number(time[1]),
+      Number(time[2] || 0),
+      0,
+      0,
+    );
   return (
     <View style={styles.form}>
-      {itinerary.map((item, i) => {
-        const showUseMainLocation =
-          mainLocation?.trim() &&
-          item.location !== mainLocation &&
-          !item.location?.trim();
-
-        return (
-          <View key={item.id} style={styles.timelineStopRow}>
-            {/* Left Column: Time Picker Trigger */}
-            <View style={styles.timelineTimeCol}>
+      <View style={[styles.stopCardBody, { backgroundColor: C.surfaceWarm }]}>
+        <Text style={styles.visLabel}>
+          {itinerary.length ? "Your running order" : "Just a casual lepak?"}
+        </Text>
+        <Text style={styles.vibeHint}>
+          {itinerary.length
+            ? "Move stops with the arrows. Only the activity is required."
+            : "Skip straight to vibes or add a few things to do together."}
+        </Text>
+      </View>
+      {itinerary.map((item, i) => (
+        <View key={item.id} style={styles.stopCardBody}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 15 }}>
+            <Text style={[styles.back, { flex: 1 }]}>
+              STOP {String(i + 1).padStart(2, "0")}
+            </Text>
+            {i > 0 && (
               <TouchableOpacity
-                style={[styles.timePickerBtn, !item.time && styles.timePickerBtnEmpty]}
-                onPress={() => setActiveStopId(item.id)}
-                activeOpacity={0.8}
+                accessibilityLabel="Move up"
+                hitSlop={8}
+                onPress={() => onMove(i, -1)}
               >
-                <AppIcon name="clock" size={13} color={item.time ? C.primary : C.muted} />
-                <Text style={[styles.timePickerText, !item.time && styles.timePickerTextEmpty]}>
-                  {item.time || "Set time"}
-                </Text>
+                <ArrowUp size={20} color={C.ink} />
               </TouchableOpacity>
-            </View>
-
-            {/* Middle Column: Node and vertical line */}
-            <View style={styles.timelineDotCol}>
-              <View style={styles.timelineDot} />
-              {i < itinerary.length - 1 && <View style={styles.timelineConnector} />}
-            </View>
-
-            {/* Right Column: Inputs */}
-            <View style={styles.timelineInputCol}>
-              <View style={styles.stopCardBody}>
-                <View style={styles.activityRow}>
-                  <TextInput
-                    style={styles.activityInput}
-                    placeholder={`Stop ${i + 1} activity`}
-                    placeholderTextColor={C.muted}
-                    value={item.activity}
-                    onChangeText={(v) => onUpdate(item.id, "activity", v)}
-                  />
-                  {itinerary.length > 1 && (
-                    <TouchableOpacity
-                      onPress={() => onRemove(item.id)}
-                      style={styles.trashBtn}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    >
-                      <AppIcon name="trash" size={15} color={C.danger} />
-                    </TouchableOpacity>
-                  )}
-                </View>
-
-                <TextInput
-                  style={styles.locationInput}
-                  placeholder="Location (optional)"
-                  placeholderTextColor={C.muted}
-                  value={item.location}
-                  onChangeText={(v) => onUpdate(item.id, "location", v)}
-                />
-
-                {/* Main Location Suggestion Pill */}
-                {!!showUseMainLocation && (
-                  <TouchableOpacity
-                    style={styles.suggestPill}
-                    onPress={() => onUpdate(item.id, "location", mainLocation)}
-                    activeOpacity={0.8}
-                  >
-                    <AppIcon name="mapPin" size={11} color={C.primary} />
-                    <Text style={styles.suggestPillText} numberOfLines={1}>
-                      Use "{mainLocation}"
-                    </Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            </View>
+            )}
+            {i < itinerary.length - 1 && (
+              <TouchableOpacity
+                accessibilityLabel="Move down"
+                hitSlop={8}
+                onPress={() => onMove(i, 1)}
+              >
+                <ArrowDown size={20} color={C.ink} />
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity
+              accessibilityLabel="Delete stop"
+              hitSlop={8}
+              onPress={() => onRemove(item.id)}
+            >
+              <AppIcon name="trash" size={19} color={C.danger} />
+            </TouchableOpacity>
           </View>
-        );
-      })}
-
+          <TextInput
+            style={styles.input}
+            placeholder={online ? "e.g. Start a game" : "e.g. Grab dinner"}
+            value={item.activity}
+            onChangeText={(v) => onUpdate(item.id, "activity", v)}
+          />
+          <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+            <TouchableOpacity
+              style={styles.choice}
+              onPress={() => setActive(item.id)}
+            >
+              <AppIcon name="clock" size={15} />
+              <Text style={styles.fieldLabel}>{item.time || "Set time"}</Text>
+            </TouchableOpacity>
+            {item.time ? (
+              <TouchableOpacity onPress={() => onUpdate(item.id, "time", "")}>
+                <Text style={styles.back}>Clear time</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+          <TextInput
+            style={styles.input}
+            placeholder={online ? "Channel (optional)" : "Place (optional)"}
+            value={item.location}
+            onChangeText={(v) => onUpdate(item.id, "location", v)}
+          />
+          {!item.location && !!mainLocation && (
+            <TouchableOpacity
+              onPress={() => onUpdate(item.id, "location", mainLocation)}
+            >
+              <Text style={styles.back} numberOfLines={1}>
+                Use {mainLocation}
+              </Text>
+            </TouchableOpacity>
+          )}
+          {!item.activity.trim() && !!(item.time || item.location.trim()) && (
+            <Text style={styles.vibeHint}>
+              Enter an activity or remove this stop.
+            </Text>
+          )}
+        </View>
+      ))}
       <TouchableOpacity style={styles.addStopBtn} onPress={onAdd}>
-        <Text style={styles.addStopText}>+ Add stop</Text>
+        <Text style={styles.addStopText}>
+          + Add {itinerary.length ? "another" : "a"} stop
+        </Text>
       </TouchableOpacity>
-
       <DateTimePickerModal
-        isVisible={activeStopId !== null}
+        isVisible={!!current}
         mode="time"
-        minuteInterval={60}
-        date={getInitialPickerDate()}
-        onConfirm={handleTimeConfirm}
-        onCancel={() => setActiveStopId(null)}
+        date={initial}
+        onCancel={() => setActive(null)}
+        onConfirm={(picked) => {
+          const hour = picked.getHours();
+          onUpdate(
+            active,
+            "time",
+            (hour % 12 || 12) +
+              ":" +
+              String(picked.getMinutes()).padStart(2, "0") +
+              (hour >= 12 ? " PM" : " AM"),
+          );
+          setActive(null);
+        }}
       />
     </View>
   );
@@ -794,21 +895,47 @@ function StepItinerary({ itinerary, onUpdate, onRemove, onAdd, mainLocation }) {
 function StepVibes({ selectedVibes, onToggle }) {
   return (
     <View style={styles.form}>
-      <Text style={styles.vibeHint}>Pick up to 3</Text>
+      <Text style={styles.visLabel}>
+        What's the mood? · {selectedVibes.length}/3
+      </Text>
       <View style={styles.vibeGrid}>
         {VIBES.map((v) => {
-          const on = selectedVibes.includes(v);
+          const selected = selectedVibes.includes(v);
           return (
             <TouchableOpacity
               key={v}
-              style={[styles.vibeChip, on && styles.vibeChipActive]}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: selected }}
+              disabled={!selected && selectedVibes.length === 3}
               onPress={() => onToggle(v)}
+              style={[
+                styles.choice,
+                {
+                  width: "48%",
+                  minHeight: 76,
+                  flexDirection: "column",
+                  backgroundColor: VIBE_COLORS[v].bg,
+                  opacity: !selected && selectedVibes.length === 3 ? 0.5 : 1,
+                },
+                selected && { ...Brutalist.btnShadow, borderWidth: 3 },
+              ]}
             >
+              <VibeIcon label={v} size={24} />
               <Text
-                style={[styles.vibeChipText, on && styles.vibeChipTextActive]}
+                style={[
+                  styles.fieldLabel,
+                  { textTransform: "capitalize", color: VIBE_COLORS[v].text },
+                ]}
               >
                 {v}
               </Text>
+              {selected && (
+                <Check
+                  size={18}
+                  color={C.ink}
+                  style={{ position: "absolute", top: 6, right: 7 }}
+                />
+              )}
             </TouchableOpacity>
           );
         })}
@@ -827,17 +954,24 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: 20,
-    paddingTop: Platform.OS === "ios" ? 56 : (StatusBar.currentHeight || 0) + 12,
+    paddingTop:
+      Platform.OS === "ios" ? 56 : (StatusBar.currentHeight || 0) + 12,
     paddingBottom: 12,
   },
   back: { fontSize: 14, color: C.primary, fontFamily: Families.bold },
   navTitle: { fontSize: 16, fontFamily: Families.display, color: C.text },
-  stepCount: { fontSize: 12, fontFamily: Families.bold, color: C.muted, width: 40, textAlign: "right" },
+  stepCount: {
+    fontSize: 12,
+    fontFamily: Families.bold,
+    color: C.muted,
+    width: 40,
+    textAlign: "right",
+  },
 
   progressTrack: { height: 4, backgroundColor: C.border, borderRadius: 2 },
   progressFill: { height: 4, backgroundColor: C.primary, borderRadius: 2 },
 
-  content: { padding: 24, paddingBottom: 120, gap: 20 },
+  content: { padding: 24, paddingBottom: 32, gap: 20 },
   stepTitle: { fontSize: 20, fontFamily: Families.display, color: C.text },
 
   // Visibility
@@ -871,7 +1005,12 @@ const styles = StyleSheet.create({
     borderColor: C.ink,
   },
   visLabel: { fontSize: 15, fontFamily: Families.bold, color: C.text },
-  visDesc: { fontSize: 12, fontFamily: Families.regular, color: C.muted, marginTop: 2 },
+  visDesc: {
+    fontSize: 12,
+    fontFamily: Families.regular,
+    color: C.muted,
+    marginTop: 2,
+  },
   radio: {
     width: 20,
     height: 20,
@@ -891,6 +1030,19 @@ const styles = StyleSheet.create({
 
   // Form
   form: { gap: 16 },
+  choice: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderWidth: 1.6,
+    borderColor: C.ink,
+    borderRadius: 10,
+    backgroundColor: C.surface,
+  },
+  chosen: { backgroundColor: C.sun, ...Brutalist.btnShadow },
   fieldLabel: { fontSize: 12, fontFamily: Families.bold, color: C.text },
   input: {
     backgroundColor: C.surface,
@@ -903,62 +1055,16 @@ const styles = StyleSheet.create({
     color: C.text,
   },
 
-  // Geocoder
-  inlineSearchState: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    marginTop: 8,
-  },
-  inlineSearchText: { fontSize: 12, fontFamily: Families.regular, color: C.muted },
-  suggestions: {
-    marginTop: 8,
-    backgroundColor: C.surface,
-    borderWidth: 1.8,
-    borderColor: C.ink,
-    borderRadius: 8,
-    overflow: "hidden",
-  },
-  suggestionItem: {
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderBottomWidth: 1.5,
-    borderBottomColor: C.ink,
-  },
-  suggestionItemLast: { borderBottomWidth: 0 },
-  suggestionTitle: { fontSize: 14, fontFamily: Families.medium, color: C.text, lineHeight: 20 },
-  findBtn: {
-    backgroundColor: C.primary,
-    paddingVertical: 12,
-    borderRadius: 6,
-    borderWidth: 1.8,
-    borderColor: C.ink,
-    ...Brutalist.btnShadow,
-    alignItems: "center",
-  },
-  findBtnDisabled: { opacity: 0.6 },
-  findBtnContent: { flexDirection: "row", alignItems: "center", gap: 7 },
-  findBtnText: { color: C.surface, fontFamily: Families.bold, fontSize: 14 },
-  coordHint: { fontSize: 12, fontFamily: Families.regular, color: C.muted, marginTop: -4 },
-
   // Itinerary
-  timelineStopRow: { flexDirection: "row", gap: 10, marginBottom: 8 },
-  timelineTimeCol: { width: 95, alignItems: "flex-end", paddingTop: 10 },
-  timePickerBtn: { flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: C.surfaceWarm, borderWidth: 1.5, borderColor: C.ink, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 7 },
-  timePickerBtnEmpty: { backgroundColor: C.surface, borderStyle: "dashed" },
-  timePickerText: { fontSize: 12, fontFamily: Families.bold, color: C.primary },
-  timePickerTextEmpty: { color: C.muted },
-  timelineDotCol: { alignItems: "center", width: 12, paddingTop: 16 },
-  timelineDot: { width: 10, height: 10, borderRadius: 5, borderWidth: 1.5, borderColor: C.ink, backgroundColor: C.primary },
-  timelineConnector: { width: 2, flex: 1, backgroundColor: C.ink, marginTop: 6, marginBottom: -16 },
-  timelineInputCol: { flex: 1 },
-  stopCardBody: { backgroundColor: C.surface, borderRadius: 8, borderWidth: 1.8, borderColor: C.ink, ...Brutalist.cardShadow, padding: 12, gap: 8 },
-  activityRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  activityInput: { flex: 1, borderWidth: 0, borderBottomWidth: 1.5, borderBottomColor: C.ink, paddingHorizontal: 2, paddingVertical: 5, fontSize: 14, color: C.text, fontFamily: Families.semibold },
-  locationInput: { borderWidth: 0, borderBottomWidth: 1.5, borderBottomColor: C.ink, paddingHorizontal: 2, paddingVertical: 4, fontSize: 13, color: C.text, fontFamily: Families.regular },
-  trashBtn: { padding: 4 },
-  suggestPill: { flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", backgroundColor: C.surfaceWarm, borderRadius: 6, borderWidth: 1.5, borderColor: C.ink, paddingHorizontal: 8, paddingVertical: 4, marginTop: 2, maxWidth: "100%" },
-  suggestPillText: { fontSize: 11, fontFamily: Families.medium, color: C.primary },
+  stopCardBody: {
+    backgroundColor: C.surface,
+    borderRadius: 8,
+    borderWidth: 1.8,
+    borderColor: C.ink,
+    ...Brutalist.cardShadow,
+    padding: 12,
+    gap: 8,
+  },
   addStopBtn: {
     borderWidth: 1.8,
     borderColor: C.ink,
@@ -977,29 +1083,7 @@ const styles = StyleSheet.create({
   // Vibes
   vibeHint: { fontSize: 13, fontFamily: Families.regular, color: C.muted },
   vibeGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
-  vibeChip: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 6,
-    borderWidth: 1.8,
-    borderColor: C.ink,
-    backgroundColor: C.surface,
-    ...Brutalist.btnShadow,
-  },
-  vibeChipActive: { backgroundColor: C.primary },
-  vibeChipText: {
-    fontSize: 14,
-    fontFamily: Families.bold,
-    color: C.text,
-  },
-  vibeChipTextActive: { color: C.surface },
-
-  // Footer
   footer: {
-    position: "absolute",
-    bottom: 0,
-    left: 0,
-    right: 0,
     padding: 20,
     paddingBottom: Platform.OS === "ios" ? 36 : 20,
     backgroundColor: C.surface,
@@ -1007,6 +1091,7 @@ const styles = StyleSheet.create({
     borderColor: Brutalist.borderColor,
   },
   nextBtn: {
+    flex: 1,
     backgroundColor: C.primary,
     padding: 15,
     borderRadius: 8,

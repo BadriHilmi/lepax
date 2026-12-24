@@ -20,7 +20,17 @@ service cloud.firestore {
         && request.resource.data.friends.size() == resource.data.friends.size() + 1
         && request.resource.data.friends.hasAll(resource.data.friends)
         && request.resource.data.friends.hasAll([request.auth.uid])
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.friends.hasAll([userId]);
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.friends.hasAll([userId]);
+    }
+
+    // Reserve a normalized handle together with its owner's profile.
+    match /usernames/{handle} {
+      allow get: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(["uid"])
+        && request.resource.data.uid == request.auth.uid
+        && handle.matches('[a-z0-9_]{3,24}')
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.username == handle;
     }
 
     // Users: authenticated users can read any profile; only owner can write

@@ -1,4 +1,5 @@
 // screens/FriendRequestsScreen.js
+import Inbox from "../components/Inbox";
 import { useState, useEffect } from "react";
 import {
   View,
@@ -11,15 +12,8 @@ import {
   ActivityIndicator,
   StatusBar,
 } from "react-native";
-import {
-  collection,
-  query,
-  where,
-  onSnapshot,
-  doc,
-  updateDoc,
-  arrayUnion,
-} from "firebase/firestore";
+import { collection, query, where, onSnapshot } from "firebase/firestore";
+import { respondToFriend } from "../firebase/accounts";
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
 import { C, Typography } from "../constants/theme";
@@ -27,64 +21,49 @@ import Avatar from "../components/Avatar";
 import AppIcon from "../components/AppIcon";
 
 export default function FriendRequestsScreen({ navigation }) {
-  const { user, setProfile } = useAuth();
+  const { user } = useAuth();
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [retry, setRetry] = useState(0);
+  const [failed, setFailed] = useState(false);
   const [processing, setProcessing] = useState(null); // uid being processed
 
   useEffect(() => {
+    setFailed(false);
+    setLoading(true);
     const q = query(
       collection(db, "friendRequests"),
       where("toUid", "==", user.uid),
-      where("status", "==", "pending")
+      where("status", "==", "pending"),
     );
-    const unsub = onSnapshot(q, (snap) => {
-      setRequests(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-      setLoading(false);
-    });
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setRequests(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        setLoading(false);
+      },
+      () => {
+        setFailed(true);
+        setLoading(false);
+      },
+    );
     return unsub;
-  }, []);
+  }, [user.uid, retry]);
 
-  const handleAccept = async (req) => {
+  async function respond(req, accept) {
+    if (processing) return;
     setProcessing(req.fromUid);
     try {
-      // Update request status
-      await updateDoc(doc(db, "friendRequests", req.id), {
-        status: "accepted",
-      });
-
-      // Add each user to the other's friends list
-      await updateDoc(doc(db, "users", user.uid), {
-        friends: arrayUnion(req.fromUid),
-      });
-      await updateDoc(doc(db, "users", req.fromUid), {
-        friends: arrayUnion(user.uid),
-      });
-
-      // Update local profile state
-      setProfile((p) => ({
-        ...p,
-        friends: [...new Set([...(p?.friends ?? []), req.fromUid])],
-      }));
-    } catch (err) {
-      Alert.alert("Error", err.message);
+      await respondToFriend(db, user.uid, req, accept);
+    } catch {
+      Alert.alert(
+        "Couldn't update this request",
+        "Check your connection and try again.",
+      );
     } finally {
       setProcessing(null);
     }
-  };
-
-  const handleDecline = async (req) => {
-    setProcessing(req.fromUid);
-    try {
-      await updateDoc(doc(db, "friendRequests", req.id), {
-        status: "declined",
-      });
-    } catch (err) {
-      Alert.alert("Error", err.message);
-    } finally {
-      setProcessing(null);
-    }
-  };
+  }
 
   return (
     <View style={styles.root}>
@@ -96,59 +75,65 @@ export default function FriendRequestsScreen({ navigation }) {
         >
           <Text style={styles.back}>← Back</Text>
         </TouchableOpacity>
-        <Text style={styles.navTitle}>Friend requests</Text>
+        <Text style={styles.navTitle}>Inbox</Text>
         <View style={{ width: 60 }} />
       </View>
 
-      {loading ? (
-        <View style={styles.center}>
-          <ActivityIndicator color={C.primary} />
-        </View>
-      ) : (
-        <FlatList
-          data={requests}
-          keyExtractor={(item) => item.id}
-          contentContainerStyle={styles.list}
-          showsVerticalScrollIndicator={false}
-          renderItem={({ item }) => {
-            const isProcessing = processing === item.fromUid;
-            return (
-              <View style={styles.row}>
-                <View style={styles.rowLeft}>
-                  <Avatar
-                    uri={item.fromAvatar}
-                    username={item.fromUsername}
-                    size={44}
-                  />
-                  <View>
-                    <Text style={styles.rowName}>@{item.fromUsername}</Text>
-                    <Text style={styles.rowSub}>wants to be your friend</Text>
-                  </View>
-                </View>
-                <View style={styles.rowActions}>
-                  {isProcessing ? (
-                    <ActivityIndicator color={C.primary} />
-                  ) : (
-                    <>
-                      <TouchableOpacity
-                        style={styles.acceptBtn}
-                        onPress={() => handleAccept(item)}
-                      >
-                        <Text style={styles.acceptBtnText}>Accept</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={styles.declineBtn}
-                        onPress={() => handleDecline(item)}
-                      >
-                        <Text style={styles.declineBtnText}>Decline</Text>
-                      </TouchableOpacity>
-                    </>
-                  )}
+      <FlatList
+        ListHeaderComponent={<Inbox navigation={navigation} />}
+        data={requests}
+        keyExtractor={(item) => item.id}
+        contentContainerStyle={styles.list}
+        showsVerticalScrollIndicator={false}
+        renderItem={({ item }) => {
+          const isProcessing = processing === item.fromUid;
+          return (
+            <View style={styles.row}>
+              <View style={styles.rowLeft}>
+                <Avatar
+                  uri={item.fromAvatar}
+                  username={item.fromUsername}
+                  size={44}
+                />
+                <View>
+                  <Text style={styles.rowName}>@{item.fromUsername}</Text>
+                  <Text style={styles.rowSub}>wants to be your friend</Text>
                 </View>
               </View>
-            );
-          }}
-          ListEmptyComponent={
+              <View style={styles.rowActions}>
+                {isProcessing ? (
+                  <ActivityIndicator color={C.primary} />
+                ) : (
+                  <>
+                    <TouchableOpacity
+                      style={styles.acceptBtn}
+                      onPress={() => respond(item, true)}
+                    >
+                      <Text style={styles.acceptBtnText}>Accept</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.declineBtn}
+                      onPress={() => respond(item, false)}
+                    >
+                      <Text style={styles.declineBtnText}>Decline</Text>
+                    </TouchableOpacity>
+                  </>
+                )}
+              </View>
+            </View>
+          );
+        }}
+        ListEmptyComponent={
+          failed ? (
+            <TouchableOpacity
+              onPress={() => setRetry((r) => r + 1)}
+              style={{ padding: 20 }}
+            >
+              <Text>Requests unavailable · Retry</Text>
+            </TouchableOpacity>
+          ) : loading ? (
+            <ActivityIndicator color={C.primary} />
+          ) : (
             <View style={styles.empty}>
               <View style={styles.emptyIcon}>
                 <AppIcon name="mailOpen" size={30} color={C.primary} />
@@ -158,9 +143,9 @@ export default function FriendRequestsScreen({ navigation }) {
                 When someone adds you, their request will show up here.
               </Text>
             </View>
-          }
-        />
-      )}
+          )
+        }
+      />
     </View>
   );
 }
@@ -174,7 +159,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: 20,
-    paddingTop: Platform.OS === "ios" ? 56 : (StatusBar.currentHeight || 0) + 12,
+    paddingTop:
+      Platform.OS === "ios" ? 56 : (StatusBar.currentHeight || 0) + 12,
     paddingBottom: 12,
     borderBottomWidth: 1,
     borderColor: C.border,
@@ -182,7 +168,7 @@ const styles = StyleSheet.create({
   back: { fontSize: 15, color: C.primary, fontWeight: Typography.semibold },
   navTitle: { fontSize: 15, fontWeight: Typography.bold, color: C.text },
 
-  list: { paddingHorizontal: 20, paddingBottom: 60 },
+  list: { paddingTop: 16, paddingHorizontal: 20, paddingBottom: 60 },
 
   row: {
     flexDirection: "row",

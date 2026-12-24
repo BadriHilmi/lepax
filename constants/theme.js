@@ -37,7 +37,9 @@ export const VIBES = [
   "nature",
   "nightlife",
   "wellness",
-  "roadtrip"
+  "gaming",
+  "movies",
+  "roadtrip",
 ];
 
 export const VIBE_COLORS = {
@@ -52,6 +54,8 @@ export const VIBE_COLORS = {
   nature: { bg: "#E2F0D8", text: "#3E6B27", border: "#BEDBB3" },
   nightlife: { bg: "#FFDEF7", text: "#B32885", border: "#F7ADDD" },
   wellness: { bg: "#D2FAF8", text: "#227D79", border: "#A1EBE7" },
+  gaming: { bg: "#E2D3FD", text: "#522D85" },
+  movies: { bg: "#FFE2D5", text: "#8F3517" },
   roadtrip: { bg: "#FFF2D2", text: "#8A6922", border: "#EED195" },
 };
 

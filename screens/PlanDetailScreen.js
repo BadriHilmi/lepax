@@ -8,20 +8,24 @@ import {
   StyleSheet,
   Platform,
   Alert,
+  Linking,
+  Share,
   ActivityIndicator,
   StatusBar,
 } from "react-native";
 import {
   doc,
-  getDoc,
-  updateDoc,
   deleteDoc,
-  arrayUnion,
-  arrayRemove,
-  addDoc,
+  onSnapshot,
+  getDocs,
   collection,
-  serverTimestamp,
+  query,
+  where,
 } from "firebase/firestore";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { linkOK, rsvp } from "../firebase/plans";
+import { chunks } from "../utils/plans";
+import { usePlans } from "../context/PlansContext";
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
 import { C, Typography, Families, Brutalist } from "../constants/theme";
@@ -35,118 +39,152 @@ import { useToast } from "../context/ToastContext";
 
 export default function PlanDetailScreen({ route, navigation }) {
   const { planId } = route.params;
-  const { user, profile } = useAuth();
+  const { user } = useAuth();
   const { showToast } = useToast();
   const [plan, setPlan] = useState(null);
   const [loading, setLoading] = useState(true);
   const [joining, setJoining] = useState(false);
-  const [forking, setForking] = useState(false);
   const [cancelAlertVisible, setCancelAlertVisible] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const [people, setPeople] = useState([]);
+  const { now } = usePlans();
+  const insets = useSafeAreaInsets();
 
   useEffect(() => {
-    fetchPlan();
-  }, [planId]);
-
-  const fetchPlan = async () => {
     setLoading(true);
-    const snap = await getDoc(doc(db, "plans", planId));
-    if (snap.exists()) setPlan({ id: snap.id, ...snap.data() });
-    setLoading(false);
-  };
+    setFailed(false);
+    return onSnapshot(
+      doc(db, "plans", planId),
+      (snap) => {
+        setPlan(snap.exists() ? { ...snap.data(), id: snap.id } : null);
+        setLoading(false);
+      },
+      () => {
+        setFailed(true);
+        setLoading(false);
+      },
+    );
+  }, [planId, retry]);
 
-  const isJoined = plan?.joinedBy?.includes(user?.uid);
-  const isHost = plan?.hostId === user?.uid;
+  const attendeeIds = JSON.stringify([
+    ...(plan?.joinedBy || []),
+    ...(plan?.maybeBy || []),
+  ]);
+  useEffect(() => {
+    let active = true;
+    Promise.all(
+      chunks(JSON.parse(attendeeIds)).map((ids) =>
+        getDocs(query(collection(db, "users"), where("uid", "in", ids))),
+      ),
+    )
+      .then((snaps) => {
+        if (active)
+          setPeople(snaps.flatMap((snap) => snap.docs.map((d) => d.data())));
+      })
+      .catch(() => {
+        if (active) setPeople([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [attendeeIds]);
 
-  // ── Delete plan ──────────────────────────────────────────────────────────────
   const handleDelete = async () => {
     try {
       await deleteDoc(doc(db, "plans", planId));
       navigation.goBack();
-    } catch (err) {
-      console.error(err);
+    } catch {
+      showToast("Couldn't cancel this plan. Try again.", "error");
     }
   };
-
-  // ── Open cancel confirmation ──────────────────────────────────────────────────
-  const handleCancel = () => {
-    setCancelAlertVisible(true);
-  };
-
-  // ── Join / leave ─────────────────────────────────────────────────────────────
-  const handleJoin = async () => {
+  async function respond(choice) {
+    if (joining) return;
     setJoining(true);
     try {
-      const ref = doc(db, "plans", planId);
-      if (isJoined) {
-        await updateDoc(ref, { joinedBy: arrayRemove(user.uid) });
-        setPlan((p) => ({
-          ...p,
-          joinedBy: p.joinedBy.filter((id) => id !== user.uid),
-        }));
-      } else {
-        await updateDoc(ref, { joinedBy: arrayUnion(user.uid) });
-        setPlan((p) => ({ ...p, joinedBy: [...(p.joinedBy ?? []), user.uid] }));
-      }
-    } catch (err) {
-      showToast(err.message, "error");
+      await rsvp(db, planId, user.uid, choice);
+      showToast(
+        choice === "going"
+          ? "You're going!"
+          : choice === "maybe"
+            ? "Marked as maybe"
+            : "You're not going",
+        "success",
+      );
+    } catch (e) {
+      showToast(e.code ? "Couldn't update your RSVP." : e.message, "error");
     } finally {
       setJoining(false);
     }
-  };
-
-  // ── Fork plan ─────────────────────────────────────────────────────────────────
-  const handleFork = async () => {
-    setForking(true);
+  }
+  async function open(url) {
     try {
-      const forked = await addDoc(collection(db, "plans"), {
-        title: `${plan.title} (forked)`,
-        location: plan.location,
-        itinerary: plan.itinerary ?? [],
-        vibes: plan.vibes ?? [],
-        visibility: "private",
-        hostId: user.uid,
-        hostUsername: profile.username,
-        forkedFrom: { planId, hostUsername: plan.hostUsername },
-        joinedBy: [user.uid],
-        forks: 0,
-        date: "",
-        createdAt: serverTimestamp(),
-      });
-      await updateDoc(doc(db, "plans", planId), {
-        forks: (plan.forks ?? 0) + 1,
-      });
-      Alert.alert(
-        "Forked!",
-        "Itinerary copied. Edit the date and make it yours.",
-        [
-          {
-            text: "View plan",
-            onPress: () =>
-              navigation.replace("PlanDetail", { planId: forked.id }),
-          },
-        ]
-      );
-    } catch (err) {
-      showToast(err.message, "error");
-    } finally {
-      setForking(false);
+      await Linking.openURL(url);
+    } catch {
+      showToast("Couldn't open the link.", "error");
     }
-  };
-
-  // ── Loading / not found ───────────────────────────────────────────────────────
+  }
   if (loading)
     return (
       <View style={styles.center}>
         <ActivityIndicator color={C.primary} />
       </View>
     );
-
-  if (!plan)
+  if (!plan || failed)
     return (
       <View style={styles.center}>
-        <Text style={{ color: C.muted }}>Plan not found.</Text>
+        <Text>
+          {failed
+            ? "Couldn't load the plan."
+            : "This plan is no longer available."}
+        </Text>
+        <TouchableOpacity
+          style={{ padding: 16 }}
+          onPress={() =>
+            failed ? setRetry((r) => r + 1) : navigation.goBack()
+          }
+        >
+          <Text style={styles.back}>{failed ? "Retry" : "Go back"}</Text>
+        </TouchableOpacity>
+        {failed && (
+          <TouchableOpacity onPress={() => navigation.goBack()}>
+            <Text style={styles.back}>Go back</Text>
+          </TouchableOpacity>
+        )}
       </View>
     );
+  const isJoined = plan.joinedBy?.includes(user.uid);
+  const isHost = plan.hostId === user.uid;
+  const online = plan.mode === "online";
+  const upcoming = Date.parse(plan.date) > now;
+  const full =
+    !!plan.capacity && plan.joinedBy?.length >= plan.capacity && !isJoined;
+  const destination = encodeURIComponent(
+    plan.locationCoord
+      ? [plan.locationCoord.latitude, plan.locationCoord.longitude].join(",")
+      : plan.location,
+  );
+  function editor(copy) {
+    const { createdAt, updatedAt, ...data } = plan;
+    navigation.navigate("CreatePlan", copy ? { copy: data } : { edit: data });
+  }
+  async function share() {
+    try {
+      await Share.share({
+        message: [
+          plan.title,
+          new Date(plan.date).toLocaleString(),
+          plan.location,
+          !online &&
+            "https://www.google.com/maps/search/?api=1&query=" + destination,
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      });
+    } catch {
+      showToast("Couldn't open sharing.", "error");
+    }
+  }
 
   // ── Main render ───────────────────────────────────────────────────────────────
   return (
@@ -159,13 +197,15 @@ export default function PlanDetailScreen({ route, navigation }) {
         >
           <Text style={styles.back}>← Back</Text>
         </TouchableOpacity>
-        <Text style={styles.navTitle}>Plan</Text>
+        <Text style={styles.navTitle}>{plan.date ? "Plan" : "Draft"}</Text>
         {isHost ? (
           <TouchableOpacity
-            onPress={handleCancel}
+            onPress={() => setCancelAlertVisible(true)}
             style={{ width: 60, alignItems: "flex-end" }}
           >
-            <Text style={styles.cancelText}>Cancel</Text>
+            <Text style={styles.cancelText}>
+              {plan.date ? "Cancel" : "Delete"}
+            </Text>
           </TouchableOpacity>
         ) : (
           <View style={{ width: 60 }} />
@@ -179,6 +219,12 @@ export default function PlanDetailScreen({ route, navigation }) {
       >
         {/* Title + host */}
         <View style={styles.section}>
+          <Text style={styles.hostName}>
+            {online ? "ONLINE" : "IN PERSON"} ·{" "}
+            {plan.visibility === "private"
+              ? "INVITE ONLY"
+              : plan.visibility?.toUpperCase()}
+          </Text>
           <Text style={styles.planTitle}>{plan.title}</Text>
           <View style={styles.hostRow}>
             <Avatar
@@ -190,7 +236,7 @@ export default function PlanDetailScreen({ route, navigation }) {
               <Text style={styles.hostName}>@{plan.hostUsername}</Text>
               {plan.forkedFrom && (
                 <Text style={styles.forkedFrom}>
-                  forked from @{plan.forkedFrom.hostUsername}
+                  Copied from @{plan.forkedFrom.hostUsername}
                 </Text>
               )}
             </View>
@@ -200,9 +246,9 @@ export default function PlanDetailScreen({ route, navigation }) {
         {/* Details card */}
         <View style={styles.detailsCard}>
           <DetailRow
-            icon="mapPin"
-            label="Location"
-            value={plan.location}
+            icon={online ? "globe" : "mapPin"}
+            label={online ? "Online" : "Location"}
+            value={plan.location || "TBD"}
           />
           <View style={styles.divider} />
           <DetailRow
@@ -224,28 +270,127 @@ export default function PlanDetailScreen({ route, navigation }) {
           <DetailRow
             icon="users"
             label="Going"
-            value={`${plan.joinedBy?.length ?? 0} people`}
+            value={
+              (plan.joinedBy?.length ?? 0) +
+              (plan.capacity ? " / " + plan.capacity : "") +
+              " going · " +
+              (plan.maybeBy?.length || 0) +
+              " maybe"
+            }
           />
           <View style={styles.divider} />
-          <DetailRow
-            icon="branch"
-            label="Forks"
-            value={plan.forks ?? 0}
-          />
+          {!!plan.budget && (
+            <DetailRow
+              icon="info"
+              label="Per person"
+              value={"RM " + plan.budget}
+            />
+          )}
+          <DetailRow icon="branch" label="Copies" value={plan.forks ?? 0} />
         </View>
 
-        {/* Map */}
-        {plan.locationCoord && (
+        {online ? (
+          <View
+            style={[
+              styles.detailsCard,
+              { padding: 16, gap: 10, backgroundColor: C.surfaceWarm },
+            ]}
+          >
+            <Text style={styles.hostName}>
+              Online hangout · {plan.location}
+            </Text>
+            {plan.link && linkOK(plan.link) ? (
+              <TouchableOpacity
+                style={styles.forkBtn}
+                onPress={() =>
+                  Alert.alert("Open external link?", plan.link, [
+                    { text: "Cancel" },
+                    { text: "Open", onPress: () => open(plan.link) },
+                  ])
+                }
+              >
+                <Text style={styles.forkBtnText}>
+                  Open {new URL(plan.link).hostname} ↗
+                </Text>
+              </TouchableOpacity>
+            ) : (
+              <Text style={styles.timeLoc}>
+                No link attached. Check with the host for the room.
+              </Text>
+            )}
+          </View>
+        ) : (
+          !!plan.location && (
+            <View style={styles.section}>
+              <Text style={styles.sectionLabel}>Meet here</Text>
+              {plan.locationCoord && (
+                <MapPicker
+                  mode="view"
+                  initialCoord={plan.locationCoord}
+                  showUserLoc={false}
+                  height={250}
+                  markerTitle="Meeting point"
+                />
+              )}
+              <View style={styles.vibesRow}>
+                <TouchableOpacity
+                  style={styles.forkBtn}
+                  onPress={() =>
+                    open(
+                      "https://www.google.com/maps/dir/?api=1&destination=" +
+                        destination,
+                    )
+                  }
+                >
+                  <Text style={styles.forkBtnText}>Google Maps ↗</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.forkBtn}
+                  onPress={() =>
+                    open(
+                      "https://www.waze.com/ul?" +
+                        (plan.locationCoord ? "ll=" : "q=") +
+                        destination +
+                        "&navigate=yes",
+                    )
+                  }
+                >
+                  <Text style={styles.forkBtnText}>Waze ↗</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )
+        )}
+
+        {!!plan.date && (
           <View style={styles.section}>
-            <Text style={styles.sectionLabel}>Location</Text>
-            <MapPicker
-              mode="view"
-              initialCoord={plan.locationCoord}
-              showUserLoc
-              showRoute={!!plan.locationCoord}
-              height={200}
-              markerTitle={plan.location}
-            />
+            <Text style={styles.sectionLabel}>Who's in</Text>
+            <View style={styles.vibesRow}>
+              {people.map((person) => (
+                <View key={person.uid} style={styles.hostRow}>
+                  <Avatar
+                    uri={person.avatarUrl}
+                    username={person.username}
+                    size={28}
+                  />
+                  <Text style={styles.hostName}>
+                    @{person.username}
+                    {plan.maybeBy?.includes(person.uid) ? " · Maybe" : ""}
+                  </Text>
+                </View>
+              ))}
+            </View>
+            <View style={styles.vibesRow}>
+              <TouchableOpacity style={styles.forkBtn} onPress={share}>
+                <Text style={styles.forkBtnText}>Share details</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.forkBtn}
+                onPress={() => editor(true)}
+              >
+                <Text style={styles.forkBtnText}>Copy plan</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         )}
 
@@ -262,6 +407,11 @@ export default function PlanDetailScreen({ route, navigation }) {
         )}
 
         {/* Itinerary */}
+        {!plan.itinerary?.length && (
+          <Text style={styles.hostName}>
+            Just hanging out · No fixed itinerary
+          </Text>
+        )}
         {plan.itinerary?.length > 0 && (
           <View style={styles.section}>
             <Text style={styles.sectionLabel}>Itinerary</Text>
@@ -274,7 +424,9 @@ export default function PlanDetailScreen({ route, navigation }) {
                   )}
                 </View>
                 <View style={styles.timelineBody}>
-                  <Text style={styles.timeTime}>{item.time}</Text>
+                  <Text style={styles.timeTime}>
+                    {item.time || "Stop " + (i + 1)}
+                  </Text>
                   <Text style={styles.timeActivity}>{item.activity}</Text>
                   {item.location ? (
                     <View style={styles.timeLocRow}>
@@ -289,55 +441,62 @@ export default function PlanDetailScreen({ route, navigation }) {
         )}
       </ScrollView>
 
-      {/* Action bar */}
-      <View style={styles.actionBar}>
-        {isHost ? (
-          <ScaleButton
-            style={styles.cancelPlanBtn}
-            onPress={handleCancel}
-          >
-            <Text style={styles.cancelPlanBtnText}>Cancel plan</Text>
-          </ScaleButton>
-        ) : (
-          <>
-            <ScaleButton
-              style={[styles.joinBtn, isJoined && styles.joinBtnActive]}
-              onPress={handleJoin}
-              disabled={joining}
-            >
-              {joining ? (
-                <ActivityIndicator color="#fff" />
-              ) : (
-                <Text style={styles.joinBtnText}>
-                  {isJoined ? "Joined ✓" : "Join plan"}
-                </Text>
-              )}
+      {(isHost || upcoming) && (
+        <View
+          style={[
+            styles.actionBar,
+            { paddingBottom: Math.max(14, insets.bottom) },
+          ]}
+        >
+          {isHost ? (
+            <ScaleButton style={styles.joinBtn} onPress={() => editor(false)}>
+              <Text style={styles.joinBtnText}>
+                {plan.date ? "Edit plan & invites" : "Finish draft"}
+              </Text>
             </ScaleButton>
-            <ScaleButton
-              style={styles.forkBtn}
-              onPress={handleFork}
-              disabled={forking}
-            >
-              {forking ? (
-                <ActivityIndicator color={C.text} />
-              ) : (
-                <View style={styles.forkBtnContent}>
-                  <AppIcon name="branch" size={17} color={C.text} />
-                  <Text style={styles.forkBtnText}>Fork</Text>
-                </View>
-              )}
-            </ScaleButton>
-          </>
-        )}
-      </View>
+          ) : (
+            ["going", "maybe", "no"].map((choice, i) => {
+              const active = [
+                isJoined,
+                plan.maybeBy?.includes(user.uid),
+                plan.declinedBy?.includes(user.uid),
+              ][i];
+              return (
+                <ScaleButton
+                  key={choice}
+                  disabled={joining || active || (full && choice === "going")}
+                  style={[
+                    styles.joinBtn,
+                    {
+                      paddingHorizontal: 4,
+                      backgroundColor: active ? C.primary : C.surfaceWarm,
+                    },
+                  ]}
+                  onPress={() => respond(choice)}
+                >
+                  <Text
+                    style={[
+                      styles.joinBtnText,
+                      { color: active ? C.surface : C.ink, fontSize: 13 },
+                    ]}
+                  >
+                    {[full ? "Full" : "Going", "Maybe", "Can't go"][i]}
+                    {active ? " ✓" : ""}
+                  </Text>
+                </ScaleButton>
+              );
+            })
+          )}
+        </View>
+      )}
 
       {/* ── AlertBox — cancel plan confirmation ────────────────────────────────── */}
       <AlertBox
         visible={cancelAlertVisible}
         type="confirm"
-        title="Cancel plan?"
+        title={plan.date ? "Cancel plan?" : "Delete draft?"}
         message="This will permanently delete the plan for everyone."
-        confirmText="Yes, cancel it"
+        confirmText={plan.date ? "Yes, cancel it" : "Delete draft"}
         cancelText="Keep it"
         showCancel
         onConfirm={() => {
@@ -378,7 +537,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: 20,
-    paddingTop: Platform.OS === "ios" ? 56 : (StatusBar.currentHeight || 0) + 12,
+    paddingTop:
+      Platform.OS === "ios" ? 56 : (StatusBar.currentHeight || 0) + 12,
     paddingBottom: 12,
     borderBottomWidth: Brutalist.borderWidth,
     borderColor: Brutalist.borderColor,
@@ -410,7 +570,12 @@ const styles = StyleSheet.create({
   },
   hostRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   hostName: { fontSize: 14, fontFamily: Families.bold, color: C.primary },
-  forkedFrom: { fontSize: 11, fontFamily: Families.regular, color: C.muted, marginTop: 1 },
+  forkedFrom: {
+    fontSize: 11,
+    fontFamily: Families.regular,
+    color: C.muted,
+    marginTop: 1,
+  },
 
   detailsCard: {
     backgroundColor: C.surface,
@@ -437,7 +602,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   detailLabel: { fontSize: 13, fontFamily: Families.medium, color: C.muted },
-  detailValue: { fontSize: 13, fontFamily: Families.bold, color: C.text, flex: 1, textAlign: "right" },
+  detailValue: {
+    fontSize: 13,
+    fontFamily: Families.bold,
+    color: C.text,
+    flex: 1,
+    textAlign: "right",
+  },
   divider: { height: 1.5, backgroundColor: C.ink, marginHorizontal: 14 },
 
   vibesRow: { flexDirection: "row", gap: 8, flexWrap: "wrap" },

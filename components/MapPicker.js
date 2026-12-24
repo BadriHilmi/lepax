@@ -11,8 +11,10 @@ import {
   Text,
   StyleSheet,
   ActivityIndicator,
+  TouchableOpacity,
   Platform,
 } from "react-native";
+import { LocateFixed, Maximize2, Minimize2 } from "lucide-react-native";
 import { WebView } from "react-native-webview";
 import * as Location from "expo-location";
 import { C, Typography, Spacing, BorderRadius } from "../constants/theme";
@@ -60,7 +62,10 @@ function buildMapHTML({
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body, #map { width: 100%; height: 100%; background: #E9DAB9; }
-    .leaflet-control-attribution { display: none !important; }
+    .leaflet-control-attribution { font-size:9px; }
+    .leaflet-bar { border:2px solid #252323 !important; border-radius:10px; overflow:hidden; box-shadow:2px 2px #252323; }
+    .leaflet-control-zoom a {background:#FFF8EA;color:#0F4D46;}
+    .spot-index { background:#F4B942; color:#252323;border:2px solid #252323; font:bold 14px/26px sans-serif; text-align:center; border-radius:50%; box-shadow:2px 2px #252323; }
     .leaflet-container { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
   </style>
 </head>
@@ -71,7 +76,7 @@ function buildMapHTML({
     (function () {
       var map = L.map("map", {
         zoomControl: true,
-        attributionControl: false
+        attributionControl: true
       }).setView([${centerLat}, ${centerLng}], ${DEFAULT_ZOOM});
 
       window.__LEPAX_MAP__ = map;
@@ -80,8 +85,9 @@ function buildMapHTML({
       window.__LEPAX_USER_MARKER__ = null;
       window.__LEPAX_ROUTE_LINE__ = null;
 
-      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
         maxZoom: 19,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
       }).addTo(map);
 
       var greenIcon = L.divIcon({
@@ -215,6 +221,16 @@ function buildMapHTML({
           : ""
       }
 
+      const results = L.layerGroup().addTo(map);
+      window.showResults = function(points) {
+        results.clearLayers();
+        points.forEach(function(point,index){
+          const marker = L.marker(point,{icon:L.divIcon({className:"spot-index",iconSize:[30,30],html:String(index+1)})});
+          marker.addTo(results).on("click",function(){postMessage({type:"result",index:index});});
+        });
+        if(points.length) map.fitBounds(points,{padding:[52,52],maxZoom:16});
+      };
+      window.addEventListener("resize", function(){ map.invalidateSize(); });
       map.whenReady(function () {
         postMessage({ type: "ready" });
       });
@@ -251,12 +267,16 @@ export default function MapPicker({
   showUserLoc = true,
   showRoute = false,
   onLocationPick,
+  onUserLocation,
+  results,
+  onResult,
   height = 300,
   markerTitle = "Location",
   style,
 }) {
   const webViewRef = useRef(null);
-  const isMapReadyRef = useRef(false);
+  const [large, setLarge] = useState(false);
+  const [mapReady, setMapReady] = useState(false);
 
   const [loadingLoc, setLoadingLoc] = useState(false);
   const [userCoord, setUserCoord] = useState(null);
@@ -292,6 +312,7 @@ export default function MapPicker({
       };
 
       setUserCoord(nextUserCoord);
+      onUserLocation?.(nextUserCoord);
     } catch (err) {
       console.error("Location error:", err);
     } finally {
@@ -302,10 +323,12 @@ export default function MapPicker({
   // Always prefer the actively picked coord over the original initialCoord
   const effectiveCoord = pickedCoord ?? initialCoord ?? null;
 
+  // In pick mode, move the marker via the bridge instead of reloading tiles.
+  const staticCoord = mode === "pick" ? null : effectiveCoord;
   const html = useMemo(() => {
     return buildMapHTML({
-      lat: effectiveCoord?.latitude,
-      lng: effectiveCoord?.longitude,
+      lat: staticCoord?.latitude,
+      lng: staticCoord?.longitude,
       destLat: destination?.latitude,
       destLng: destination?.longitude,
       userLat: userCoord?.latitude,
@@ -315,8 +338,8 @@ export default function MapPicker({
       showRoute,
     });
   }, [
-    effectiveCoord?.latitude,
-    effectiveCoord?.longitude,
+    staticCoord?.latitude,
+    staticCoord?.longitude,
     destination?.latitude,
     destination?.longitude,
     userCoord?.latitude,
@@ -326,8 +349,10 @@ export default function MapPicker({
     showRoute,
   ]);
 
+  const source = useMemo(() => ({ html }), [html]);
+
   const injectSafe = (js) => {
-    if (!webViewRef.current || !isMapReadyRef.current) return;
+    if (!webViewRef.current || !mapReady) return;
     webViewRef.current.injectJavaScript(`${js}\ntrue;`);
   };
 
@@ -335,8 +360,12 @@ export default function MapPicker({
     try {
       const data = JSON.parse(event.nativeEvent.data);
 
+      if (data?.type === "result" && results?.[data.index]) {
+        onResult?.(results[data.index]);
+        return;
+      }
       if (data?.type === "ready") {
-        isMapReadyRef.current = true;
+        setMapReady(true);
         return;
       }
 
@@ -358,12 +387,20 @@ export default function MapPicker({
     }
   };
 
+  useEffect(() => {
+    const points = (results || []).map((r) => [
+      r.coord.latitude,
+      r.coord.longitude,
+    ]);
+    injectSafe("window.showResults?.(" + JSON.stringify(points) + ");");
+  }, [mapReady, results]);
+
   // Update popup title without rebuilding whole map
   useEffect(() => {
     injectSafe(`
       if (window.__LEPAX_UPDATE_MARKER_TITLE__) {
         window.__LEPAX_UPDATE_MARKER_TITLE__(${JSON.stringify(
-          markerTitle || "Location"
+          markerTitle || "Location",
         )});
       }
     `);
@@ -381,12 +418,25 @@ export default function MapPicker({
             ${effectiveCoord.latitude},
             ${effectiveCoord.longitude},
             ${JSON.stringify(markerTitle || "Location")},
-            false
+            ${mode === "pick"}
           );
         }
       `);
+    } else if (mode === "pick") {
+      injectSafe(`
+        if (window.__LEPAX_PICKED_MARKER__) {
+          window.__LEPAX_PICKED_MARKER__.remove();
+          window.__LEPAX_PICKED_MARKER__ = null;
+        }
+      `);
     }
-  }, [effectiveCoord?.latitude, effectiveCoord?.longitude, markerTitle]);
+  }, [
+    effectiveCoord?.latitude,
+    effectiveCoord?.longitude,
+    markerTitle,
+    mode,
+    mapReady,
+  ]);
 
   // Update user marker when location arrives
   useEffect(() => {
@@ -406,11 +456,12 @@ export default function MapPicker({
   }, [userCoord?.latitude, userCoord?.longitude]);
 
   return (
-    <View style={[styles.container, { height }, style]}>
+    <View style={[styles.container, { height: large ? 415 : height }, style]}>
       <WebView
         ref={webViewRef}
         originWhitelist={["*"]}
-        source={{ html }}
+        source={source}
+        onLoadStart={() => setMapReady(false)}
         onMessage={handleMessage}
         scrollEnabled={false}
         style={styles.webview}
@@ -430,25 +481,35 @@ export default function MapPicker({
         )}
       />
 
-      {mode === "pick" && (
-        <View style={styles.hint}>
-          <Text style={styles.hintText}>
-            {effectiveCoord
-              ? "Location pinned"
-              : "Tap on the map to pin location"}
-          </Text>
-        </View>
-      )}
-
-      {mode === "pick" && effectiveCoord && (
-        <View style={styles.coordBadge}>
-          <Text style={styles.coordText}>
-            {effectiveCoord.latitude.toFixed(5)},{" "}
-            {effectiveCoord.longitude.toFixed(5)}
-          </Text>
-        </View>
-      )}
-
+      <View style={{ position: "absolute", right: 12, top: 12, gap: 10 }}>
+        <TouchableOpacity
+          accessibilityLabel={large ? "Shrink map" : "Expand map"}
+          style={styles.control}
+          onPress={() => setLarge((v) => !v)}
+        >
+          {large ? (
+            <Minimize2 color={C.ink} size={18} />
+          ) : (
+            <Maximize2 color={C.ink} size={18} />
+          )}
+        </TouchableOpacity>
+        {!!(effectiveCoord || userCoord) && (
+          <TouchableOpacity
+            accessibilityLabel="Recenter map"
+            style={styles.control}
+            onPress={() => {
+              const point = effectiveCoord || userCoord;
+              injectSafe(
+                "window.__LEPAX_MAP__.setView(" +
+                  JSON.stringify([point.latitude, point.longitude]) +
+                  ",16);",
+              );
+            }}
+          >
+            <LocateFixed color={C.primaryDark} size={20} />
+          </TouchableOpacity>
+        )}
+      </View>
       {loadingLoc && (
         <View style={styles.locBadge}>
           <Text style={styles.locBadgeText}>Getting your location...</Text>
@@ -460,12 +521,22 @@ export default function MapPicker({
 
 // ─── Styles ───────────────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
+  control: {
+    width: 40,
+    height: 40,
+    borderWidth: 2,
+    borderColor: C.ink,
+    borderRadius: 10,
+    backgroundColor: C.surfaceWarm,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   container: {
     borderRadius: BorderRadius.lg,
     overflow: "hidden",
     backgroundColor: C.sand,
-    borderWidth: 1,
-    borderColor: C.border,
+    borderWidth: 2,
+    borderColor: C.ink,
   },
   webview: {
     flex: 1,
@@ -476,43 +547,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
     backgroundColor: C.sand,
-  },
-  hint: {
-    position: "absolute",
-    top: 12,
-    alignSelf: "center",
-    backgroundColor: C.surface,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.xs + 2,
-    borderRadius: BorderRadius.full,
-    borderWidth: 1,
-    borderColor: C.border,
-    shadowColor: "#000",
-    shadowOpacity: 0.08,
-    shadowRadius: 4,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 2,
-  },
-  hintText: {
-    fontSize: Typography.sm,
-    color: C.text,
-    fontWeight: Typography.medium,
-  },
-  coordBadge: {
-    position: "absolute",
-    bottom: 12,
-    left: 12,
-    backgroundColor: C.surface,
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: Spacing.xs,
-    borderRadius: BorderRadius.md,
-    borderWidth: 1,
-    borderColor: C.border,
-  },
-  coordText: {
-    fontSize: Typography.xs,
-    color: C.muted,
-    fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
   },
   locBadge: {
     position: "absolute",

@@ -134,8 +134,10 @@ cd lepax
 
 ### 2. Install dependencies
 
+Use Node 24.24.0 (see .nvmrc) and npm. Lepax targets Expo SDK 58. Node 21 is unsupported.
+
 ```bash
-npm install
+npm ci
 ```
 
 ### 3. Set up Firebase
@@ -203,3 +205,45 @@ Scan the QR with **Expo Go** on your phone.
 
 Badri
 Built as a personal portfolio project.
+
+## Discover Spots
+
+Open Create Plan → When and where. Search by name or town, or tap a category. With location permission, category results are limited to 10 km and show straight-line distance. Without it, searches cover Malaysia. Mamak, kopitiam and karaoke use keyword matching. Coverage varies by area. Pick a result to fill the venue and pin, or tap the map and enter your own name.
+
+Photon provides suggestions after three characters and a 450 ms pause. The public service is intended for modest use. Search terms and available device coordinates are sent to the provider. Review [Photon usage](https://github.com/komoot/photon) before scaling.
+
+### Optional TomTom Discover
+
+No key is required for the default flow. For a licensed integration, confirm that your [TomTom terms](https://docs.tomtom.com/legal/terms-and-conditions) permit displaying selected venues on Leaflet and saving their label and coordinates in shared Firestore plans. Only enable this option when that use is covered.
+
+Set EXPO_PUBLIC_TOMTOM_API_KEY in the ignored .env.local file and restart Expo. Expo public values ship with the app, so use a client-appropriate key with usage limits. Category taps and submitted searches use [Discover v3](https://docs.tomtom.com/places-search-api/documentation/places-search/discover) with Photon fallback. Typing always uses Photon. Hours appear only when provided. Plans retain the existing location and locationCoord fields.
+
+Run the provider tests with Node 24 using 'node --test tests/spots.test.mjs'.
+
+## Account setup and Home
+
+Signup starts with email and password. After authentication, users choose a 3–24 character username. Accounts without a finished profile resume this step on login. Password reset is available from Log in. Profile offers email verification. Verification is optional. New profile documents omit the email address, which Profile reads from Firebase Auth.
+
+Friends shows upcoming non-private plans hosted by you or mutual friends. Explore shows upcoming public plans. My plans combines hosted and joined events, including private plans, with undated copies under Drafts. The bell counts pending friend requests. Free now shows a list of friends without guessing their availability.
+
+### Firestore rollout
+
+The default client checks existing usernames and keeps a request pending until both friend records are saved. Concurrent username submissions can still collide in this mode. The checked-in firestore.rules adds username reservations and supports accepting a request in one transaction. To use those paths, first deploy the reviewed rules to the intended Firebase project, then set EXPO_PUBLIC_ATOMIC_ACCOUNTS=1 and restart Metro. Use the same setting for all new clients. This does not migrate duplicate legacy usernames or force older clients to make reservations.
+
+### Local tests
+
+Use Node 24. Run npm test for the unit tests. The separate integration suite uses a local demo project, with Auth on 19099 and Firestore on 18080. Start it with the Firebase CLI from the project directory.
+
+```powershell
+firebase emulators:start --project demo-lepax --only "auth,firestore"
+```
+
+In another PowerShell window, run both paths. The environment setting below only affects that shell.
+
+```powershell
+$env:EXPO_PUBLIC_ATOMIC_ACCOUNTS="0"
+npm run test:accounts
+$env:EXPO_PUBLIC_ATOMIC_ACCOUNTS="1"
+npm run test:accounts
+Remove-Item Env:EXPO_PUBLIC_ATOMIC_ACCOUNTS
+```

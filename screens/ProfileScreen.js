@@ -1,5 +1,6 @@
 // screens/ProfileScreen.js
-import { useEffect, useRef, useState } from "react";
+import { usePlans } from "../context/PlansContext";
+import { useRef, useState } from "react";
 import {
   View,
   Text,
@@ -13,15 +14,8 @@ import {
   StatusBar,
 } from "react-native";
 import * as ImagePicker from "expo-image-picker";
-import {
-  collection,
-  doc,
-  onSnapshot,
-  query,
-  updateDoc,
-  where,
-} from "firebase/firestore";
-import { signOut } from "firebase/auth";
+import { doc, updateDoc } from "firebase/firestore";
+import { signOut, sendEmailVerification, reload } from "firebase/auth";
 import { auth, db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
 import { C, Typography, Families, Brutalist } from "../constants/theme";
@@ -45,7 +39,7 @@ async function uploadToCloudinary(uri, uid) {
 
   const res = await fetch(
     `https://api.cloudinary.com/v1_1/${CLOUD_NAME}/image/upload`,
-    { method: "POST", body: formData }
+    { method: "POST", body: formData },
   );
 
   if (!res.ok) {
@@ -57,46 +51,46 @@ async function uploadToCloudinary(uri, uid) {
   // Add w_200,c_fill so Firestore stores an already-optimised URL
   return data.secure_url.replace(
     "/upload/",
-    "/upload/w_200,h_200,c_fill,q_auto/"
+    "/upload/w_200,h_200,c_fill,q_auto/",
   );
 }
 // ──────────────────────────────────────────────────────────────────────────────
 
 export default function ProfileScreen({ navigation }) {
-  const { user, profile, setProfile } = useAuth();
+  const { user, profile } = useAuth();
+  const [verified, setVerified] = useState(user.emailVerified);
+  const [sending, setSending] = useState(false);
+  async function verify() {
+    setSending(true);
+    try {
+      await reload(user);
+      if (user.emailVerified) setVerified(true);
+      else {
+        await sendEmailVerification(user);
+        Alert.alert(
+          "Check your inbox",
+          "Open the verification link and return here to check your email status.",
+        );
+      }
+    } catch {
+      Alert.alert("Couldn't verify email", "Wait a moment and try again.");
+    } finally {
+      setSending(false);
+    }
+  }
   const bioInputRef = useRef(null);
   const [bio, setBio] = useState(profile?.bio ?? "");
   const [editing, setEditing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [myPlans, setMyPlans] = useState([]);
-  const [loadingPlans, setLoadingPlans] = useState(true);
-
-  useEffect(() => {
-    if (!user?.uid) return;
-
-    const q = query(collection(db, "plans"), where("hostId", "==", user.uid));
-    const unsub = onSnapshot(q, (snap) => {
-      const plans = snap.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .sort(
-          (a, b) =>
-            new Date(b.date || b.createdAt?.toDate?.() || 0) -
-            new Date(a.date || a.createdAt?.toDate?.() || 0)
-        );
-      setMyPlans(plans);
-      setLoadingPlans(false);
-    });
-
-    return unsub;
-  }, [user?.uid]);
+  const { hosted: myPlans, loading: loadingPlans, friends } = usePlans();
 
   const handleAvatarChange = async () => {
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (status !== "granted") {
       Alert.alert(
         "Permission needed",
-        "Allow photo access to change your avatar."
+        "Allow photo access to change your avatar.",
       );
       return;
     }
@@ -113,7 +107,6 @@ export default function ProfileScreen({ navigation }) {
       const uri = result.assets[0].uri;
       const url = await uploadToCloudinary(uri, user.uid);
       await updateDoc(doc(db, "users", user.uid), { avatarUrl: url });
-      setProfile((p) => ({ ...p, avatarUrl: url }));
     } catch (err) {
       Alert.alert("Upload failed", err.message);
     } finally {
@@ -125,7 +118,6 @@ export default function ProfileScreen({ navigation }) {
     setSaving(true);
     try {
       await updateDoc(doc(db, "users", user.uid), { bio: bio.trim() });
-      setProfile((p) => ({ ...p, bio: bio.trim() }));
       setEditing(false);
     } catch (err) {
       Alert.alert("Error", err.message);
@@ -133,7 +125,6 @@ export default function ProfileScreen({ navigation }) {
       setSaving(false);
     }
   };
-
 
   return (
     <View style={styles.root}>
@@ -184,16 +175,35 @@ export default function ProfileScreen({ navigation }) {
             </View>
           </TouchableOpacity>
           <Text style={styles.username}>@{profile?.username}</Text>
-          <Text style={styles.email}>{profile?.email}</Text>
+          <Text style={styles.email}>{user.email}</Text>
+          <TouchableOpacity
+            disabled={verified || sending}
+            onPress={verify}
+            style={{ padding: 10 }}
+          >
+            <Text style={styles.editText}>
+              {verified
+                ? "Email verified ✓"
+                : sending
+                  ? "Checking…"
+                  : "Verify email"}
+            </Text>
+          </TouchableOpacity>
         </View>
 
         {/* Stats */}
         <View style={styles.statsCard}>
-          <Stat label="Plans hosted" value={profile?.plansHosted ?? 0} />
+          <Stat
+            label="Plans hosted"
+            value={myPlans.filter((p) => p.date).length}
+          />
           <View style={styles.statDiv} />
-          <Stat label="Forks received" value={profile?.forksReceived ?? 0} />
+          <Stat
+            label="Forks received"
+            value={myPlans.reduce((sum, p) => sum + (p.forks ?? 0), 0)}
+          />
           <View style={styles.statDiv} />
-          <Stat label="Friends" value={profile?.friends?.length ?? 0} />
+          <Stat label="Friends" value={friends.length} />
         </View>
 
         {/* Bio */}
@@ -234,7 +244,9 @@ export default function ProfileScreen({ navigation }) {
           {loadingPlans ? (
             <ActivityIndicator color={C.primary} />
           ) : myPlans.length === 0 ? (
-            <Text style={styles.bioText}>No plans yet. Create your first one!</Text>
+            <Text style={styles.bioText}>
+              No plans yet. Create your first one!
+            </Text>
           ) : (
             <View style={styles.planList}>
               {myPlans.slice(0, 5).map((plan) => (
@@ -274,7 +286,6 @@ export default function ProfileScreen({ navigation }) {
             </View>
           )}
         </View>
-
 
         {/* Logout */}
         <TouchableOpacity
@@ -322,7 +333,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: 20,
-    paddingTop: Platform.OS === "ios" ? 56 : (StatusBar.currentHeight || 0) + 12,
+    paddingTop:
+      Platform.OS === "ios" ? 56 : (StatusBar.currentHeight || 0) + 12,
     paddingBottom: 12,
     borderBottomWidth: Brutalist.borderWidth,
     borderColor: Brutalist.borderColor,
@@ -378,7 +390,14 @@ const styles = StyleSheet.create({
   },
   stat: { flex: 1, alignItems: "center", gap: 2 },
   statValue: { fontSize: 20, fontFamily: Families.bold, color: C.text },
-  statLabel: { fontSize: 10, fontFamily: Families.bold, color: C.muted, textTransform: "uppercase", letterSpacing: 0.5, textAlign: "center" },
+  statLabel: {
+    fontSize: 10,
+    fontFamily: Families.bold,
+    color: C.muted,
+    textTransform: "uppercase",
+    letterSpacing: 0.5,
+    textAlign: "center",
+  },
   statDiv: { width: 2, backgroundColor: C.ink },
 
   section: { gap: 10 },
@@ -389,7 +408,12 @@ const styles = StyleSheet.create({
     textTransform: "uppercase",
     letterSpacing: 0.5,
   },
-  bioText: { fontSize: 14, fontFamily: Families.regular, color: C.text, lineHeight: 20 },
+  bioText: {
+    fontSize: 14,
+    fontFamily: Families.regular,
+    color: C.text,
+    lineHeight: 20,
+  },
   bioInput: {
     backgroundColor: C.surface,
     borderWidth: 1.8,
@@ -464,6 +488,10 @@ const styles = StyleSheet.create({
     transform: [{ rotate: "1deg" }],
   },
   metaLine: { flexDirection: "row", alignItems: "center", gap: 5 },
-  planMeta: { flex: 1, fontSize: 12, fontFamily: Families.medium, color: C.muted },
-
+  planMeta: {
+    flex: 1,
+    fontSize: 12,
+    fontFamily: Families.medium,
+    color: C.muted,
+  },
 });

@@ -17,7 +17,9 @@ import {
   query,
   where,
   getDocs,
-  addDoc,
+  setDoc,
+  doc,
+  limit,
   serverTimestamp,
 } from "firebase/firestore";
 import { db } from "../firebase/config";
@@ -31,6 +33,7 @@ export default function AddFriendScreen({ navigation }) {
   const [search, setSearch] = useState("");
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [sending, setSending] = useState(null);
   const [sentIds, setSentIds] = useState([]);
 
   const handleSearch = async () => {
@@ -38,11 +41,13 @@ export default function AddFriendScreen({ navigation }) {
     setLoading(true);
     setResults([]);
     try {
-      const text = search.trim().toLowerCase();
+      const text = search.trim().replace(/^@/, "").toLowerCase();
+      if (!text) return;
       const q = query(
         collection(db, "users"),
         where("username", ">=", text),
-        where("username", "<=", text + "\uf8ff")
+        where("username", "<=", text + "\uf8ff"),
+        limit(30),
       );
       const snap = await getDocs(q);
       const found = snap.docs
@@ -52,7 +57,7 @@ export default function AddFriendScreen({ navigation }) {
       if (!found.length)
         Alert.alert(
           "No results",
-          `No user found starting with "${search.trim()}"`
+          `No user found starting with "${search.trim()}"`,
         );
     } catch (err) {
       Alert.alert("Error", err.message);
@@ -66,11 +71,13 @@ export default function AddFriendScreen({ navigation }) {
     if (profile?.friends?.includes(toUser.uid)) {
       Alert.alert(
         "Already friends",
-        `You and @${toUser.username} are already friends.`
+        `You and @${toUser.username} are already friends.`,
       );
       return;
     }
 
+    if (sending) return;
+    setSending(toUser.uid);
     try {
       // Check if request already sent
       const existing = await getDocs(
@@ -78,18 +85,31 @@ export default function AddFriendScreen({ navigation }) {
           collection(db, "friendRequests"),
           where("fromUid", "==", user.uid),
           where("toUid", "==", toUser.uid),
-          where("status", "==", "pending")
-        )
+          where("status", "==", "pending"),
+        ),
       );
       if (!existing.empty) {
         Alert.alert(
           "Already sent",
-          `You already sent a request to @${toUser.username}.`
+          `You already sent a request to @${toUser.username}.`,
         );
         return;
       }
 
-      await addDoc(collection(db, "friendRequests"), {
+      const incoming = await getDocs(
+        query(
+          collection(db, "friendRequests"),
+          where("toUid", "==", user.uid),
+          where("fromUid", "==", toUser.uid),
+          where("status", "==", "pending"),
+        ),
+      );
+      if (!incoming.empty) {
+        navigation.navigate("FriendRequests");
+        return;
+      }
+      const pair = [user.uid, toUser.uid].sort().join(":");
+      await setDoc(doc(db, "friendRequests", pair), {
         fromUid: user.uid,
         fromUsername: profile.username,
         fromAvatar: profile.avatarUrl || "",
@@ -100,8 +120,13 @@ export default function AddFriendScreen({ navigation }) {
       });
 
       setSentIds((p) => [...p, toUser.uid]);
-    } catch (err) {
-      Alert.alert("Error", err.message);
+    } catch {
+      Alert.alert(
+        "Couldn’t send request",
+        "Try again or check your friend requests.",
+      );
+    } finally {
+      setSending(null);
     }
   };
 
@@ -179,12 +204,16 @@ export default function AddFriendScreen({ navigation }) {
                 <TouchableOpacity
                   style={[styles.addBtn, sent && styles.addBtnSent]}
                   onPress={() => sendRequest(item)}
-                  disabled={sent}
+                  disabled={sent || !!sending}
                 >
                   <Text
                     style={[styles.addBtnText, sent && styles.addBtnTextSent]}
                   >
-                    {sent ? "Sent ✓" : "Add"}
+                    {sending === item.uid
+                      ? "Sending…"
+                      : sent
+                        ? "Sent ✓"
+                        : "Add"}
                   </Text>
                 </TouchableOpacity>
               )}
@@ -198,7 +227,7 @@ export default function AddFriendScreen({ navigation }) {
                 <AppIcon name="search" size={28} color={C.primary} />
               </View>
               <Text style={styles.hintText}>
-                Search for a friend by their exact username
+                Search for a friend by username
               </Text>
             </View>
           )
@@ -216,7 +245,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: 20,
-    paddingTop: Platform.OS === "ios" ? 56 : (StatusBar.currentHeight || 0) + 12,
+    paddingTop:
+      Platform.OS === "ios" ? 56 : (StatusBar.currentHeight || 0) + 12,
     paddingBottom: 12,
     borderBottomWidth: Brutalist.borderWidth,
     borderColor: Brutalist.borderColor,
@@ -263,7 +293,13 @@ const styles = StyleSheet.create({
   },
   rowLeft: { flexDirection: "row", alignItems: "center", gap: 12, flex: 1 },
   rowName: { fontSize: 14, fontFamily: Families.bold, color: C.text },
-  rowBio: { fontSize: 12, fontFamily: Families.regular, color: C.muted, marginTop: 2, maxWidth: 180 },
+  rowBio: {
+    fontSize: 12,
+    fontFamily: Families.regular,
+    color: C.muted,
+    marginTop: 2,
+    maxWidth: 180,
+  },
 
   addBtn: {
     borderWidth: 1.8,
@@ -316,5 +352,10 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  hintText: { fontSize: 13, fontFamily: Families.medium, color: C.muted, textAlign: "center" },
+  hintText: {
+    fontSize: 13,
+    fontFamily: Families.medium,
+    color: C.muted,
+    textAlign: "center",
+  },
 });

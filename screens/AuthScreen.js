@@ -1,65 +1,138 @@
 // screens/AuthScreen.js
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   View,
   Text,
   TextInput,
   TouchableOpacity,
   StyleSheet,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
   ScrollView,
-  ImageBackground,
+  Image,
+  Keyboard,
+  AppState,
 } from "react-native";
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
+  sendPasswordResetEmail,
+  signOut,
 } from "firebase/auth";
-import { doc, setDoc, serverTimestamp } from "firebase/firestore";
 import { auth, db } from "../firebase/config";
-import { C, Typography, Families, Brutalist } from "../constants/theme";
+import { useAuth } from "../context/AuthContext";
+import { available, finishProfile } from "../firebase/accounts";
+import { accountMessage, usernameFor, validUsername } from "../utils/accounts";
+import { C, Families, Brutalist } from "../constants/theme";
+import { Eye, EyeOff } from "lucide-react-native";
+import { checkSignupPassword } from "../utils/signupPassword";
 import FormField from "../components/FormField";
 
 const HERO_IMAGE = require("../assets/background.jpg");
 
 export default function AuthScreen() {
+  const { user, profileError, retryProfile } = useAuth();
+  const setup = !!user;
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [availability, setAvailability] = useState("");
   const [mode, setMode] = useState("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [username, setUsername] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const handleAuth = async () => {
-    if (!email || !password || (mode === "signup" && !username)) {
-      Alert.alert("Missing fields", "Please fill in all fields.");
-      return;
+  const [visible, setVisible] = useState(false);
+  const scroll = useRef(null);
+  const usernameInput = useRef(null);
+  const emailInput = useRef(null);
+  const passwordInput = useRef(null);
+  const signup = !setup && mode === "signup";
+  const { longEnough, hasSpecial } = checkSignupPassword(password);
+  const name = usernameFor(username);
+  const reset = !setup && mode === "reset";
+  const lengthGoal = longEnough && hasSpecial && Array.from(password).length >= 12;
+  const VisibilityIcon = visible ? EyeOff : Eye;
+
+  function revealField() {
+    const field = [usernameInput, emailInput, passwordInput].find((ref) =>
+      ref.current?.isFocused(),
+    );
+    if (field && Keyboard.isVisible()) {
+      const gap = field === passwordInput && signup ? 90 : 24;
+      scroll.current?.scrollResponderScrollNativeHandleToKeyboard(
+        field.current,
+        gap,
+        true,
+      );
     }
+  }
+
+  useEffect(() => {
+    const state = AppState.addEventListener("change", (next) => {
+      if (next !== "active") setVisible(false);
+    });
+    return () => state.remove();
+  }, []);
+
+  useEffect(() => {
+    if (!setup || !validUsername(name)) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const ok = await available(db, name, user.uid);
+        if (active) setAvailability(ok ? "Available" : "Already taken");
+      } catch {
+        if (active) setAvailability("We'll check again when you save.");
+      }
+    }, 450);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [setup, name, user?.uid, username]);
+
+  function switchMode(next) {
+    Keyboard.dismiss();
+    setVisible(false);
+    setPassword("");
+    setError("");
+    setNotice("");
+    setMode(next);
+  }
+
+  const handleAuth = async () => {
+    if (loading) return;
+    setError("");
+    setNotice("");
+    const address = email.trim();
+    if (setup && !validUsername(name))
+      return setError("Use 3–24 letters, numbers or underscores.");
+    if (!setup && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address))
+      return setError("Enter a valid email address.");
+    if (!setup && !reset && !password) return setError("Enter your password.");
+    if (signup && (!longEnough || !hasSpecial)) {
+      passwordInput.current?.focus();
+      return setError("Check both password requirements above.");
+    }
+    Keyboard.dismiss();
+    setVisible(false);
     setLoading(true);
     try {
-      if (mode === "signup") {
-        const { user } = await createUserWithEmailAndPassword(
-          auth,
-          email,
-          password
-        );
-        await setDoc(doc(db, "users", user.uid), {
-          uid: user.uid,
-          username: username.trim().toLowerCase(),
-          email,
-          bio: "",
-          avatarUrl: "",
-          createdAt: serverTimestamp(),
-          plansHosted: 0,
-          forksReceived: 0,
-          friends: [],
-        });
-      } else {
-        await signInWithEmailAndPassword(auth, email, password);
-      }
+      if (setup) await finishProfile(db, user.uid, name);
+      else if (reset) {
+        await sendPasswordResetEmail(auth, address);
+        switchMode("login");
+        setNotice("If you have an account, check your inbox for a reset link.");
+      } else if (signup)
+        await createUserWithEmailAndPassword(auth, address, password);
+      else await signInWithEmailAndPassword(auth, address, password);
     } catch (err) {
-      Alert.alert("Error", err.message);
+      if (reset && err.code === "auth/user-not-found") {
+        switchMode("login");
+        setNotice("If you have an account, check your inbox for a reset link.");
+      } else setError(accountMessage(err.code));
     } finally {
       setLoading(false);
     }
@@ -68,90 +141,225 @@ export default function AuthScreen() {
   return (
     <KeyboardAvoidingView
       style={styles.root}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      behavior={Platform.OS === "ios" ? "padding" : "height"}
     >
       <ScrollView
+        ref={scroll}
+        style={{ flex: 1 }}
+        onLayout={revealField}
+        onKeyboardDidShow={revealField}
+        keyboardDismissMode="on-drag"
         contentContainerStyle={styles.container}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        <ImageBackground
-          source={HERO_IMAGE}
-          style={styles.hero}
-          imageStyle={styles.heroImage}
-        >
+        <View style={styles.hero}>
+          <Image source={HERO_IMAGE} style={styles.heroImage} resizeMode="cover" />
           <View style={styles.heroScrim} />
-          <View style={styles.brandMark}>
-            <Text style={styles.brandInitial}>L</Text>
-          </View>
+          <Image
+            source={require("../assets/jom.png")}
+            style={styles.brandMark}
+            accessibilityLabel="Lepax"
+          />
           <View>
             <Text style={styles.brandKicker}>social plans, lightly held</Text>
             <Text style={styles.brandName}>Lepax</Text>
             <Text style={styles.brandTagline}>Plan less. Lepak more.</Text>
           </View>
-        </ImageBackground>
+        </View>
 
         <View style={styles.panel}>
-          <View style={styles.toggleRow}>
-            {["login", "signup"].map((m) => (
-              <TouchableOpacity
-                key={m}
-                style={[
-                  styles.toggleTab,
-                  mode === m && styles.toggleTabActive,
-                ]}
-                onPress={() => setMode(m)}
-              >
-                <Text
+          {setup || reset ? (
+            <Text style={styles.title}>
+              {profileError
+                ? "Couldn't load your profile"
+                : setup
+                  ? "Choose your username"
+                  : "Reset password"}
+            </Text>
+          ) : (
+            <View style={styles.toggleRow}>
+              {["login", "signup"].map((m) => (
+                <TouchableOpacity
+                  key={m}
+                  disabled={loading || mode === m}
                   style={[
-                    styles.toggleText,
-                    mode === m && styles.toggleTextActive,
+                    styles.toggleTab,
+                    mode === m && styles.toggleTabActive,
                   ]}
+                  onPress={() => switchMode(m)}
                 >
-                  {m === "login" ? "Log in" : "Sign up"}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-
+                  <Text
+                    style={[
+                      styles.toggleText,
+                      mode === m && styles.toggleTextActive,
+                    ]}
+                  >
+                    {m === "login" ? "Log in" : "Sign up"}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
           <View style={styles.form}>
-            {mode === "signup" && (
-              <FormField label="Username" labelStyle={styles.label}>
+            {profileError ? (
+              <Text style={styles.rule}>
+                Check your connection, then retry.
+              </Text>
+            ) : setup ? (
+              <FormField label="How friends find you" labelStyle={styles.label}>
                 <TextInput
                   style={styles.input}
                   placeholder="e.g. ali_lepak"
                   placeholderTextColor={C.muted}
                   autoCapitalize="none"
+                  ref={usernameInput}
+                  onFocus={revealField}
+                  accessibilityLabel="Username"
+                  autoCorrect={false}
+                  returnKeyType="done"
+                  onSubmitEditing={handleAuth}
                   value={username}
-                  onChangeText={setUsername}
+                  onChangeText={(value) => {
+                    setUsername(value);
+                    setAvailability("");
+                    setError("");
+                  }}
                 />
+                <Text
+                  style={[
+                    styles.rule,
+                    availability === "Available" && styles.met,
+                  ]}
+                >
+                  {availability ||
+                    (validUsername(name)
+                      ? "Checking…"
+                      : "3–24 letters, numbers or underscores")}
+                </Text>
               </FormField>
+            ) : (
+              <>
+                <FormField label="Email" labelStyle={styles.label}>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="you@email.com"
+                    placeholderTextColor={C.muted}
+                    autoCapitalize="none"
+                    keyboardType="email-address"
+                    ref={emailInput}
+                    onFocus={revealField}
+                    accessibilityLabel="Email"
+                    autoCorrect={false}
+                    autoComplete="email"
+                    returnKeyType={reset ? "done" : "next"}
+                    submitBehavior={reset ? "blurAndSubmit" : "submit"}
+                    onSubmitEditing={
+                      reset ? handleAuth : () => passwordInput.current?.focus()
+                    }
+                    value={email}
+                    onChangeText={(value) => {
+                      setEmail(value);
+                      setError("");
+                      setNotice("");
+                    }}
+                  />
+                </FormField>
+                {!reset && (
+                  <FormField label="Password" labelStyle={styles.label}>
+                    <View style={styles.passwordRow}>
+                      <TextInput
+                        ref={passwordInput}
+                        style={[styles.input, styles.passwordInput]}
+                        placeholder={
+                          signup ? "Create a password" : "Enter your password"
+                        }
+                        accessibilityLabel="Password"
+                        placeholderTextColor={C.muted}
+                        secureTextEntry={!visible}
+                        autoCorrect={false}
+                        autoCapitalize="none"
+                        autoComplete={
+                          signup ? "new-password" : "current-password"
+                        }
+                        returnKeyType="done"
+                        onFocus={revealField}
+                        onSubmitEditing={handleAuth}
+                        value={password}
+                        onChangeText={(value) => {
+                          setPassword(value);
+                          setError("");
+                        }}
+                      />
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          visible ? "Hide password" : "Show password"
+                        }
+                        style={styles.eye}
+                        onPress={() => setVisible((value) => !value)}
+                      >
+                        <VisibilityIcon size={21} color={C.primaryDark} />
+                      </TouchableOpacity>
+                    </View>
+                    {signup && (
+                      <View accessibilityLiveRegion="polite">
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            gap: 4,
+                            marginBottom: 6,
+                          }}
+                        >
+                          {[longEnough, hasSpecial, lengthGoal].map((_, i) => (
+                            <View
+                              key={i}
+                              style={{
+                                flex: 1,
+                                height: 4,
+                                borderRadius: 4,
+                                backgroundColor:
+                                  i <
+                                  Number(longEnough) +
+                                    Number(hasSpecial) +
+                                    Number(lengthGoal)
+                                    ? lengthGoal
+                                      ? C.primary
+                                      : C.sun
+                                    : C.sand,
+                              }}
+                            />
+                          ))}
+                        </View>
+                        <Text style={[styles.rule, longEnough && styles.met]}>
+                          {longEnough ? "✓" : "•"} At least 8 characters
+                        </Text>
+                        <Text style={[styles.rule, hasSpecial && styles.met]}>
+                          {hasSpecial ? "✓" : "•"} A special character like ! @
+                          # $
+                        </Text>
+                        <Text style={[styles.rule, lengthGoal && styles.met]}>
+                          {lengthGoal
+                            ? "✓ 12+ characters"
+                            : "Tip: aim for 12 or more characters"}
+                        </Text>
+                      </View>
+                    )}
+                  </FormField>
+                )}
+              </>
             )}
-            <FormField label="Email" labelStyle={styles.label}>
-              <TextInput
-                style={styles.input}
-                placeholder="you@email.com"
-                placeholderTextColor={C.muted}
-                autoCapitalize="none"
-                keyboardType="email-address"
-                value={email}
-                onChangeText={setEmail}
-              />
-            </FormField>
-            <FormField label="Password" labelStyle={styles.label}>
-              <TextInput
-                style={styles.input}
-                placeholder="min 8 characters"
-                placeholderTextColor={C.muted}
-                secureTextEntry
-                value={password}
-                onChangeText={setPassword}
-              />
-            </FormField>
-
+            {!!notice && (
+              <Text style={[styles.rule, styles.met]}>{notice}</Text>
+            )}
+            {!!error && (
+              <Text accessibilityRole="alert" style={styles.error}>
+                {error}
+              </Text>
+            )}
             <TouchableOpacity
               style={[styles.btn, loading && { opacity: 0.6 }]}
-              onPress={handleAuth}
+              onPress={profileError ? retryProfile : handleAuth}
               disabled={loading}
               activeOpacity={0.8}
             >
@@ -159,16 +367,47 @@ export default function AuthScreen() {
                 <ActivityIndicator color="#fff" />
               ) : (
                 <Text style={styles.btnText}>
-                  {mode === "login" ? "Log in" : "Create account"}
+                  {profileError
+                    ? "Retry"
+                    : setup
+                      ? "Finish setup"
+                      : reset
+                        ? "Send reset link"
+                        : signup
+                          ? "Create account"
+                          : "Log in"}
                 </Text>
               )}
             </TouchableOpacity>
+            {!signup && (
+              <TouchableOpacity
+                disabled={loading}
+                style={{ paddingVertical: 10 }}
+                onPress={() =>
+                  setup
+                    ? signOut(auth).catch((err) =>
+                        setError(accountMessage(err.code)),
+                      )
+                    : switchMode(reset ? "login" : "reset")
+                }
+              >
+                <Text style={styles.link}>
+                  {setup
+                    ? "Sign out"
+                    : reset
+                      ? "Back to login"
+                      : "Forgot password?"}
+                </Text>
+              </TouchableOpacity>
+            )}
           </View>
         </View>
 
-        <Text style={styles.footNote}>
-          By continuing you agree to be chill about it.
-        </Text>
+        {signup && (
+          <Text style={styles.footNote}>
+            Choose your username in the next step.
+          </Text>
+        )}
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -184,8 +423,20 @@ const styles = StyleSheet.create({
     paddingBottom: 40,
   },
 
+  title: {
+    fontFamily: Families.display,
+    fontSize: 22,
+    color: C.ink,
+    marginBottom: 14,
+  },
+  link: {
+    fontFamily: Families.bold,
+    textAlign: "center",
+    color: C.primaryDark,
+  },
+  error: { fontFamily: Families.semibold, fontSize: 13, color: "#A83122" },
   hero: {
-    minHeight: 230,
+    minHeight: 182,
     borderRadius: 12,
     borderWidth: Brutalist.borderWidth,
     borderColor: Brutalist.borderColor,
@@ -196,26 +447,35 @@ const styles = StyleSheet.create({
     marginBottom: 20,
     backgroundColor: C.sand,
   },
-  heroImage: { opacity: 0.95 },
+  heroImage: { position: "absolute", width: "100%", height: "100%", top: 0, left: 0, opacity: 0.95 },
   heroScrim: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: "rgba(37,35,35,0.2)",
   },
   brandMark: {
-    width: 46,
-    height: 46,
-    borderRadius: 8,
-    backgroundColor: C.sun,
+    width: 56,
+    height: 56,
+    borderRadius: 13,
     borderWidth: Brutalist.borderWidth,
     borderColor: C.ink,
-    alignItems: "center",
-    justifyContent: "center",
   },
-  brandInitial: {
-    fontSize: 24,
-    fontFamily: Families.display,
+  passwordRow: { justifyContent: "center" },
+  passwordInput: { paddingRight: 52, minHeight: 48 },
+  eye: {
+    position: "absolute",
+    right: 0,
+    height: 48,
+    width: 48,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  rule: {
+    fontSize: 12,
+    lineHeight: 19,
+    fontFamily: Families.medium,
     color: C.ink,
   },
+  met: { color: C.primary, fontFamily: Families.bold },
   brandKicker: {
     alignSelf: "flex-start",
     backgroundColor: C.ink,
@@ -278,7 +538,12 @@ const styles = StyleSheet.create({
   toggleTextActive: { color: C.surface },
 
   form: { gap: 16 },
-  label: { fontSize: 12, fontFamily: Families.bold, color: C.text, marginBottom: 4 },
+  label: {
+    fontSize: 12,
+    fontFamily: Families.bold,
+    color: C.text,
+    marginBottom: 4,
+  },
   input: {
     backgroundColor: C.surface,
     borderWidth: 1.8,

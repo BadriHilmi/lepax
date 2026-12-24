@@ -1,6 +1,45 @@
 import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
 import { VIBE_COLORS, C, Families, Typography } from "../constants/theme";
 
+import {
+  Coffee,
+  Utensils,
+  Compass,
+  Wallet,
+  Zap,
+  Trophy,
+  Gem,
+  Landmark,
+  Trees,
+  Moon,
+  Heart,
+  Car,
+  Gamepad2,
+  Clapperboard,
+  Sparkles,
+} from "lucide-react-native";
+
+const icons = {
+  chill: Coffee,
+  foodie: Utensils,
+  adventure: Compass,
+  budget: Wallet,
+  spontaneous: Zap,
+  sports: Trophy,
+  luxury: Gem,
+  culture: Landmark,
+  nature: Trees,
+  nightlife: Moon,
+  wellness: Heart,
+  roadtrip: Car,
+  gaming: Gamepad2,
+  movies: Clapperboard,
+};
+export function VibeIcon({ label, size = 16 }) {
+  const Icon = icons[label] || Sparkles;
+  return <Icon size={size} color={VIBE_COLORS[label]?.text || C.ink} />;
+}
+
 const TILT_MAPPING = {
   chill: "-1.5deg",
   foodie: "1.2deg",
@@ -35,6 +74,7 @@ export default function VibeTag({ label, onPress }) {
         },
       ]}
     >
+      <VibeIcon label={label} size={13} />
       <Text style={[styles.text, { color: vc.text }]}>{label}</Text>
     </View>
   );
@@ -51,6 +91,9 @@ export default function VibeTag({ label, onPress }) {
 
 const styles = StyleSheet.create({
   tag: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 4,
