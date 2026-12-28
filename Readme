@@ -196,7 +196,7 @@ Scan the QR with **Expo Go** on your phone.
 - [ ] QR code friend adding at meetups
 - [ ] Push notifications for nudges (Expo Notifications + Cloud Functions)
 - [ ] Personal plan template library
-- [ ] Group plans with vote reactions (👍 🤔 ❌)
+- [x] Group polls for dates, places, platforms and activities
 - [ ] Map picker for location input
 
 ---
@@ -219,6 +219,16 @@ No key is required for the default flow. For a licensed integration, confirm tha
 Set EXPO_PUBLIC_TOMTOM_API_KEY in the ignored .env.local file and restart Expo. Expo public values ship with the app, so use a client-appropriate key with usage limits. Category taps and submitted searches use [Discover v3](https://docs.tomtom.com/places-search-api/documentation/places-search/discover) with Photon fallback. Typing always uses Photon. Hours appear only when provided. Plans retain the existing location and locationCoord fields.
 
 Run the provider tests with Node 24 using 'node --test tests/spots.test.mjs'.
+
+## Group polls
+
+Open an upcoming plan you host. Under Group polls, choose a date and time, a place (or an online platform), or an activity. Start with 2–5 choices per question. The existing date or place is suggested as the first option. A plan can have all three polls open at once.
+
+Choose 1 hour (default) or select Custom and enter a positive whole number of hours. Firestore records the start time. Voting closes when the timer runs out or the plan starts, whichever comes first. The host can confirm a leader early or after the timer expires, before the plan starts. Older polls without a timer keep their original cutoff. Publish the updated firestore.rules to enforce timers on the server.
+
+Invited, Going and Maybe guests can vote, as can the host. Tap another choice to switch or tap your selection again to withdraw. The host confirms a leader or breaks a tie before the plan starts. Expired dates cannot win. Confirming a date or place updates the plan. Check the itinerary separately after changing the start time. Switching online platforms clears the previous room link. A confirmed activity appears on cards and in shared details.
+
+Votes are linked to user IDs on the plan document. All signed-in users can read plan documents under the current rules. Use non-sensitive examples. The checked-in Firestore rules restrict guests to their own ballots and RSVPs, and allow the copy counter to increase. Hosts control the plan. Review and deploy these rules before relying on those restrictions outside the emulator. The local integration suite below tests simultaneous voting and denied writes with three demo accounts.
 
 ## Account setup and Home
 

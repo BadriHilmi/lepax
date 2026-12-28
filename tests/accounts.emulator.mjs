@@ -22,6 +22,8 @@ import {
   getDoc,
   setDoc,
   terminate,
+  Timestamp,
+  serverTimestamp,
 } from "firebase/firestore";
 import {
   available,
@@ -30,7 +32,7 @@ import {
   atomicAccounts,
 } from "../firebase/accounts.js";
 
-import { savePlan, rsvp, sendNudges } from "../firebase/plans.js";
+import { savePlan, rsvp, sendNudges, updatePoll } from "../firebase/plans.js";
 import { planLists } from "../utils/plans.js";
 
 const suffix = Date.now();
@@ -113,6 +115,132 @@ try {
   assert.equal((await getInvites()).invited.length, 0);
   await savePlan(a.db, profile, values, { editId: planId });
   assert.equal((await getInvites()).invited[0].id, planId);
+  const outsider = await account("guest");
+  const guestRef = doc(b.db, "plans", planId);
+  const alienRef = doc(outsider.db, "plans", planId);
+  const denied = (promise) =>
+    assert.rejects(promise, { code: "permission-denied" });
+  const poll = (u, topic, action) =>
+    updatePoll(u.db, planId, u.uid, topic, action);
+  for (const [topic, options] of [
+    ["datePoll", [2, 3].map((days) => ({ at: Date.now() + days * 86400000 }))],
+    ["placePoll", [{ label: "Discord" }, { label: "Zoom" }]],
+    ["activityPoll", [{ label: "Games" }, { label: "Movies" }]],
+  ]) {
+    const hours = { datePoll: 1, placePoll: 2, activityPoll: 6 }[topic];
+    if (topic === "activityPoll") {
+      for (const invalid of [0, -1, 1.5]) {
+        await denied(
+          updateDoc(planRef, {
+            [topic]: {
+              id: "bad",
+              hours: invalid,
+              startedAt: serverTimestamp(),
+              winner: null,
+              votes: {},
+              options,
+            },
+          }),
+        );
+      }
+    }
+    await poll(a, topic, { type: "start", options, hours });
+    const saved = (await getDoc(planRef)).data()[topic];
+    const { id } = saved;
+    assert.equal(saved.hours, hours);
+    assert.ok(saved.startedAt instanceof Timestamp);
+    await denied(updateDoc(guestRef, { [topic + ".hours"]: 3 }));
+    await denied(updateDoc(planRef, { [topic + ".hours"]: 3 }));
+    const vote = (index) => ({ type: "vote", id, index });
+    await Promise.all([poll(a, topic, vote(0)), poll(b, topic, vote(1))]);
+    assert.deepEqual((await getDoc(planRef)).data()[topic].votes, {
+      [a.uid]: 0,
+      [b.uid]: 1,
+    });
+    await denied(updateDoc(guestRef, { [topic + ".votes." + a.uid]: 1 }));
+    await denied(updateDoc(guestRef, { [topic + ".votes." + b.uid]: 2 }));
+    await denied(updateDoc(guestRef, { [topic + ".winner"]: 0 }));
+    await denied(
+      updateDoc(alienRef, { [topic + ".votes." + outsider.uid]: 0 }),
+    );
+    await poll(b, topic, vote(null));
+    await poll(b, topic, vote(0));
+    await poll(a, topic, { type: "confirm", id, index: 0 });
+    const result = (await getDoc(planRef)).data()[topic];
+    assert.deepEqual(result.counts, [2, 0]);
+    assert.equal(result.winner, 0);
+    await denied(updateDoc(guestRef, { [topic + ".votes." + b.uid]: 1 }));
+  }
+  await denied(updateDoc(guestRef, { hostId: b.uid }));
+  // Seed a historic poll to exercise server time without waiting an hour.
+  const endedId = "ended-" + suffix;
+  const ended = doc(a.db, "plans", endedId);
+  await setDoc(ended, {
+    ...(await getDoc(planRef)).data(),
+    placePoll: {
+      id: "still-running",
+      hours: 6,
+      startedAt: Timestamp.fromMillis(Date.now() - 4 * 3600000),
+      winner: null,
+      options: [{ label: "Discord" }, { label: "Zoom" }],
+      votes: {},
+    },
+    activityPoll: {
+      id: "expired",
+      hours: 3,
+      startedAt: Timestamp.fromMillis(Date.now() - 4 * 3600000),
+      winner: null,
+      options: [{ label: "Movies" }, { label: "Games" }],
+      votes: { [b.uid]: 1 },
+    },
+    invited: [],
+    joinedBy: [a.uid, b.uid],
+  });
+  await updatePoll(b.db, endedId, b.uid, "placePoll", {
+    type: "vote",
+    id: "still-running",
+    index: 1,
+  });
+  for (const client of [a, b]) {
+    await denied(
+      updateDoc(doc(client.db, "plans", endedId), {
+        ["activityPoll.votes." + client.uid]: 0,
+      }),
+    );
+  }
+  await updatePoll(a.db, endedId, a.uid, "activityPoll", {
+    type: "confirm",
+    id: "expired",
+    index: 1,
+  });
+  assert.equal((await getDoc(ended)).data().activityPoll.winner, 1);
+  await updateDoc(ended, { activityPoll: null, placePoll: null });
+  console.log(
+    "Expired ballots rejected for both host and guest. Confirmation passed.",
+  );
+  await denied(updateDoc(guestRef, { joinedBy: [b.uid] }));
+  await denied(updateDoc(alienRef, { joinedBy: [a.uid, outsider.uid] }));
+  const friendsPlan = await savePlan(a.db, profile, {
+    ...values,
+    invited: [],
+    visibility: "friends",
+  });
+  await rsvp(b.db, friendsPlan, b.uid, "maybe");
+  await denied(rsvp(outsider.db, friendsPlan, outsider.uid, "maybe"));
+  const publicPlan = await savePlan(a.db, profile, {
+    ...values,
+    invited: [],
+    visibility: "public",
+  });
+  await rsvp(outsider.db, publicPlan, outsider.uid, "going");
+  await denied(
+    updateDoc(doc(b.db, "plans", publicPlan), {
+      joinedBy: [a.uid, outsider.uid, b.uid],
+    }),
+  );
+  console.log(
+    "All three polls, concurrent votes, host decisions and guest permissions passed.",
+  );
   await rsvp(b.db, planId, b.uid, "maybe");
   assert.equal((await getInvites()).maybe.length, 1);
   await rsvp(b.db, planId, b.uid, "going");

@@ -7,8 +7,6 @@ import {
   TouchableOpacity,
   StyleSheet,
   KeyboardAvoidingView,
-  Platform,
-  ActivityIndicator,
   ScrollView,
   Image,
   Keyboard,
@@ -18,9 +16,9 @@ import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   sendPasswordResetEmail,
-  signOut,
 } from "firebase/auth";
 import { auth, db } from "../firebase/config";
+import AppButton from "../components/ui/AppButton";
 import { useAuth } from "../context/AuthContext";
 import { available, finishProfile } from "../firebase/accounts";
 import { accountMessage, usernameFor, validUsername } from "../utils/accounts";
@@ -28,11 +26,13 @@ import { C, Families, Brutalist } from "../constants/theme";
 import { Eye, EyeOff } from "lucide-react-native";
 import { checkSignupPassword } from "../utils/signupPassword";
 import FormField from "../components/FormField";
+import useFormScroll from "../components/useFormScroll";
+import { authErrors } from "../utils/formValidation";
 
 const HERO_IMAGE = require("../assets/background.jpg");
 
 export default function AuthScreen() {
-  const { user, profileError, retryProfile } = useAuth();
+  const { user, profileError, retryProfile, requestLogout } = useAuth();
   const setup = !!user;
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -44,7 +44,9 @@ export default function AuthScreen() {
   const [loading, setLoading] = useState(false);
 
   const [visible, setVisible] = useState(false);
-  const scroll = useRef(null);
+  const { scrollProps, onFieldFocus, reveal } = useFormScroll();
+  const [touched, setTouched] = useState({});
+  const submitting = useRef(false);
   const usernameInput = useRef(null);
   const emailInput = useRef(null);
   const passwordInput = useRef(null);
@@ -52,21 +54,13 @@ export default function AuthScreen() {
   const { longEnough, hasSpecial } = checkSignupPassword(password);
   const name = usernameFor(username);
   const reset = !setup && mode === "reset";
-  const lengthGoal = longEnough && hasSpecial && Array.from(password).length >= 12;
+  const lengthGoal =
+    longEnough && hasSpecial && Array.from(password).length >= 12;
   const VisibilityIcon = visible ? EyeOff : Eye;
 
-  function revealField() {
-    const field = [usernameInput, emailInput, passwordInput].find((ref) =>
-      ref.current?.isFocused(),
-    );
-    if (field && Keyboard.isVisible()) {
-      const gap = field === passwordInput && signup ? 90 : 24;
-      scroll.current?.scrollResponderScrollNativeHandleToKeyboard(
-        field.current,
-        gap,
-        true,
-      );
-    }
+  const errors = authErrors({ setup, mode, username, email, password });
+  function touch(field) {
+    setTouched((previous) => ({ ...previous, [field]: true }));
   }
 
   useEffect(() => {
@@ -95,6 +89,7 @@ export default function AuthScreen() {
 
   function switchMode(next) {
     Keyboard.dismiss();
+    setTouched({});
     setVisible(false);
     setPassword("");
     setError("");
@@ -103,19 +98,23 @@ export default function AuthScreen() {
   }
 
   const handleAuth = async () => {
-    if (loading) return;
+    if (submitting.current || loading) return;
     setError("");
     setNotice("");
     const address = email.trim();
-    if (setup && !validUsername(name))
-      return setError("Use 3–24 letters, numbers or underscores.");
-    if (!setup && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address))
-      return setError("Enter a valid email address.");
-    if (!setup && !reset && !password) return setError("Enter your password.");
-    if (signup && (!longEnough || !hasSpecial)) {
-      passwordInput.current?.focus();
-      return setError("Check both password requirements above.");
+    const first = Object.keys(errors)[0];
+    if (first) {
+      setTouched({ email: true, password: true, username: true });
+      const field = {
+        email: emailInput,
+        password: passwordInput,
+        username: usernameInput,
+      }[first].current;
+      field?.focus();
+      reveal(field);
+      return;
     }
+    submitting.current = true;
     Keyboard.dismiss();
     setVisible(false);
     setLoading(true);
@@ -134,27 +133,26 @@ export default function AuthScreen() {
         setNotice("If you have an account, check your inbox for a reset link.");
       } else setError(accountMessage(err.code));
     } finally {
+      submitting.current = false;
       setLoading(false);
     }
   };
 
   return (
-    <KeyboardAvoidingView
-      style={styles.root}
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
-    >
+    <KeyboardAvoidingView style={styles.root} behavior="padding">
       <ScrollView
-        ref={scroll}
+        {...scrollProps}
         style={{ flex: 1 }}
-        onLayout={revealField}
-        onKeyboardDidShow={revealField}
         keyboardDismissMode="on-drag"
         contentContainerStyle={styles.container}
-        keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.hero}>
-          <Image source={HERO_IMAGE} style={styles.heroImage} resizeMode="cover" />
+          <Image
+            source={HERO_IMAGE}
+            style={styles.heroImage}
+            resizeMode="cover"
+          />
           <View style={styles.heroScrim} />
           <Image
             source={require("../assets/jom.png")}
@@ -207,17 +205,24 @@ export default function AuthScreen() {
                 Check your connection, then retry.
               </Text>
             ) : setup ? (
-              <FormField label="How friends find you" labelStyle={styles.label}>
+              <FormField
+                label="How friends find you"
+                labelStyle={styles.label}
+                error={touched.username && errors.username}
+              >
                 <TextInput
                   style={styles.input}
                   placeholder="e.g. ali_lepak"
                   placeholderTextColor={C.muted}
                   autoCapitalize="none"
                   ref={usernameInput}
-                  onFocus={revealField}
+                  onFocus={onFieldFocus}
+                  onBlur={() => touch("username")}
+                  editable={!loading}
                   accessibilityLabel="Username"
                   autoCorrect={false}
                   returnKeyType="done"
+                  submitBehavior="submit"
                   onSubmitEditing={handleAuth}
                   value={username}
                   onChangeText={(value) => {
@@ -226,21 +231,28 @@ export default function AuthScreen() {
                     setError("");
                   }}
                 />
-                <Text
-                  style={[
-                    styles.rule,
-                    availability === "Available" && styles.met,
-                  ]}
-                >
-                  {availability ||
-                    (validUsername(name)
-                      ? "Checking…"
-                      : "3–24 letters, numbers or underscores")}
-                </Text>
+                {!(touched.username && errors.username) && (
+                  <Text
+                    style={[
+                      styles.rule,
+                      availability === "Available" && styles.met,
+                      availability === "Already taken" && styles.error,
+                    ]}
+                  >
+                    {availability ||
+                      (validUsername(name)
+                        ? "Checking…"
+                        : "3–24 letters, numbers or underscores")}
+                  </Text>
+                )}
               </FormField>
             ) : (
               <>
-                <FormField label="Email" labelStyle={styles.label}>
+                <FormField
+                  label="Email"
+                  labelStyle={styles.label}
+                  error={touched.email && errors.email}
+                >
                   <TextInput
                     style={styles.input}
                     placeholder="you@email.com"
@@ -248,12 +260,14 @@ export default function AuthScreen() {
                     autoCapitalize="none"
                     keyboardType="email-address"
                     ref={emailInput}
-                    onFocus={revealField}
+                    onFocus={onFieldFocus}
+                    onBlur={() => touch("email")}
+                    editable={!loading}
                     accessibilityLabel="Email"
                     autoCorrect={false}
                     autoComplete="email"
                     returnKeyType={reset ? "done" : "next"}
-                    submitBehavior={reset ? "blurAndSubmit" : "submit"}
+                    submitBehavior="submit"
                     onSubmitEditing={
                       reset ? handleAuth : () => passwordInput.current?.focus()
                     }
@@ -266,7 +280,11 @@ export default function AuthScreen() {
                   />
                 </FormField>
                 {!reset && (
-                  <FormField label="Password" labelStyle={styles.label}>
+                  <FormField
+                    label="Password"
+                    labelStyle={styles.label}
+                    error={touched.password && errors.password}
+                  >
                     <View style={styles.passwordRow}>
                       <TextInput
                         ref={passwordInput}
@@ -283,7 +301,10 @@ export default function AuthScreen() {
                           signup ? "new-password" : "current-password"
                         }
                         returnKeyType="done"
-                        onFocus={revealField}
+                        onFocus={onFieldFocus}
+                        onBlur={() => touch("password")}
+                        submitBehavior="submit"
+                        editable={!loading}
                         onSubmitEditing={handleAuth}
                         value={password}
                         onChangeText={(value) => {
@@ -357,43 +378,49 @@ export default function AuthScreen() {
                 {error}
               </Text>
             )}
-            <TouchableOpacity
-              style={[styles.btn, loading && { opacity: 0.6 }]}
+            <AppButton
+              style={{ marginTop: 8 }}
+              variant="highlight"
+              loading={loading}
               onPress={profileError ? retryProfile : handleAuth}
-              disabled={loading}
-              activeOpacity={0.8}
-            >
-              {loading ? (
-                <ActivityIndicator color="#fff" />
-              ) : (
-                <Text style={styles.btnText}>
-                  {profileError
-                    ? "Retry"
-                    : setup
-                      ? "Finish setup"
-                      : reset
-                        ? "Send reset link"
-                        : signup
-                          ? "Create account"
-                          : "Log in"}
-                </Text>
-              )}
-            </TouchableOpacity>
+              loadingLabel={
+                setup
+                  ? "Finishing setup…"
+                  : reset
+                    ? "Sending…"
+                    : signup
+                      ? "Creating account…"
+                      : "Logging in…"
+              }
+              label={
+                profileError
+                  ? "Retry"
+                  : setup
+                    ? "Finish setup"
+                    : reset
+                      ? "Send reset link"
+                      : signup
+                        ? "Create account"
+                        : "Log in"
+              }
+            />
             {!signup && (
               <TouchableOpacity
                 disabled={loading}
                 style={{ paddingVertical: 10 }}
                 onPress={() =>
                   setup
-                    ? signOut(auth).catch((err) =>
-                        setError(accountMessage(err.code)),
+                    ? requestLogout(
+                        username.trim()
+                          ? "Your unfinished username won't be saved."
+                          : undefined,
                       )
                     : switchMode(reset ? "login" : "reset")
                 }
               >
                 <Text style={styles.link}>
                   {setup
-                    ? "Sign out"
+                    ? "Log out"
                     : reset
                       ? "Back to login"
                       : "Forgot password?"}
@@ -434,7 +461,7 @@ const styles = StyleSheet.create({
     textAlign: "center",
     color: C.primaryDark,
   },
-  error: { fontFamily: Families.semibold, fontSize: 13, color: "#A83122" },
+  error: { fontFamily: Families.semibold, fontSize: 13, color: C.errorText },
   hero: {
     minHeight: 182,
     borderRadius: 12,
@@ -447,7 +474,14 @@ const styles = StyleSheet.create({
     marginBottom: 20,
     backgroundColor: C.sand,
   },
-  heroImage: { position: "absolute", width: "100%", height: "100%", top: 0, left: 0, opacity: 0.95 },
+  heroImage: {
+    position: "absolute",
+    width: "100%",
+    height: "100%",
+    top: 0,
+    left: 0,
+    opacity: 0.95,
+  },
   heroScrim: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: "rgba(37,35,35,0.2)",
@@ -554,17 +588,6 @@ const styles = StyleSheet.create({
     fontFamily: Families.medium,
     color: C.text,
   },
-  btn: {
-    backgroundColor: C.accent,
-    padding: 15,
-    borderRadius: 8,
-    borderWidth: Brutalist.borderWidth,
-    borderColor: Brutalist.borderColor,
-    ...Brutalist.btnShadow,
-    alignItems: "center",
-    marginTop: 8,
-  },
-  btnText: { color: C.surface, fontFamily: Families.bold, fontSize: 15 },
   footNote: {
     textAlign: "center",
     marginTop: 24,

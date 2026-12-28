@@ -3,12 +3,12 @@ import { useState } from "react";
 import {
   View,
   Text,
+  KeyboardAvoidingView,
   TextInput,
+  Keyboard,
   TouchableOpacity,
   StyleSheet,
   Platform,
-  Alert,
-  ActivityIndicator,
   FlatList,
   StatusBar,
 } from "react-native";
@@ -24,25 +24,36 @@ import {
 } from "firebase/firestore";
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
+import { useDialog } from "../context/DialogContext";
+import { errorDialog } from "../utils/feedback";
+import { usernameFor } from "../utils/accounts";
+import { FieldError } from "../components/FormField";
 import { C, Typography, Families, Brutalist } from "../constants/theme";
 import Avatar from "../components/Avatar";
 import AppIcon from "../components/AppIcon";
+import AppLoader from "../components/ui/AppLoader";
 
 export default function AddFriendScreen({ navigation }) {
   const { user, profile } = useAuth();
+  const { showDialog } = useDialog();
   const [search, setSearch] = useState("");
+  const [searchError, setSearchError] = useState("");
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(null);
   const [sentIds, setSentIds] = useState([]);
 
   const handleSearch = async () => {
-    if (!search.trim()) return;
+    if (loading) return;
+    const text = usernameFor(search);
+    if (!text) {
+      setSearchError("Enter at least part of a username after @.");
+      return;
+    }
+    Keyboard.dismiss();
     setLoading(true);
     setResults([]);
     try {
-      const text = search.trim().replace(/^@/, "").toLowerCase();
-      if (!text) return;
       const q = query(
         collection(db, "users"),
         where("username", ">=", text),
@@ -55,12 +66,19 @@ export default function AddFriendScreen({ navigation }) {
         .filter((u) => u.uid !== user.uid); // exclude self
       setResults(found);
       if (!found.length)
-        Alert.alert(
-          "No results",
-          `No user found starting with "${search.trim()}"`,
-        );
-    } catch (err) {
-      Alert.alert("Error", err.message);
+        showDialog({
+          type: "info",
+          title: "No matching usernames",
+          message: `We couldn’t find anyone whose username starts with “${text}”. Check the spelling or try fewer letters.`,
+        });
+    } catch {
+      showDialog(
+        errorDialog(
+          "Couldn’t search for friends",
+          "Check your connection and try again.",
+          handleSearch,
+        ),
+      );
     } finally {
       setLoading(false);
     }
@@ -69,10 +87,11 @@ export default function AddFriendScreen({ navigation }) {
   const sendRequest = async (toUser) => {
     // Check if already friends
     if (profile?.friends?.includes(toUser.uid)) {
-      Alert.alert(
-        "Already friends",
-        `You and @${toUser.username} are already friends.`,
-      );
+      showDialog({
+        type: "info",
+        title: "Already friends",
+        message: `You and @${toUser.username} are already friends.`,
+      });
       return;
     }
 
@@ -89,10 +108,11 @@ export default function AddFriendScreen({ navigation }) {
         ),
       );
       if (!existing.empty) {
-        Alert.alert(
-          "Already sent",
-          `You already sent a request to @${toUser.username}.`,
-        );
+        showDialog({
+          type: "info",
+          title: "Request pending",
+          message: `You already sent a request to @${toUser.username}.`,
+        });
         return;
       }
 
@@ -121,9 +141,12 @@ export default function AddFriendScreen({ navigation }) {
 
       setSentIds((p) => [...p, toUser.uid]);
     } catch {
-      Alert.alert(
-        "Couldn’t send request",
-        "Try again or check your friend requests.",
+      showDialog(
+        errorDialog(
+          "Couldn’t send request",
+          `Check your connection and try adding @${toUser.username} again.`,
+          () => sendRequest(toUser),
+        ),
       );
     } finally {
       setSending(null);
@@ -131,7 +154,7 @@ export default function AddFriendScreen({ navigation }) {
   };
 
   return (
-    <View style={styles.root}>
+    <KeyboardAvoidingView style={styles.root} behavior="padding">
       {/* Nav */}
       <View style={styles.navBar}>
         <TouchableOpacity
@@ -147,30 +170,47 @@ export default function AddFriendScreen({ navigation }) {
       {/* Search */}
       <View style={styles.searchRow}>
         <TextInput
+          accessibilityLabel="Search by username"
+          autoCorrect={false}
+          editable={!loading}
           style={styles.input}
           placeholder="Search by username"
           placeholderTextColor={C.muted}
           autoCapitalize="none"
           value={search}
-          onChangeText={setSearch}
+          onChangeText={(value) => {
+            setSearch(value);
+            setSearchError("");
+          }}
           onSubmitEditing={handleSearch}
           returnKeyType="search"
         />
         <TouchableOpacity
+          accessibilityLabel="Search"
+          accessibilityRole="button"
           style={[styles.searchBtn, loading && { opacity: 0.6 }]}
           onPress={handleSearch}
           disabled={loading}
         >
           {loading ? (
-            <ActivityIndicator color="#fff" />
+            <AppLoader
+              color={C.surface}
+              accessibilityLabel="Searching for friends"
+            />
           ) : (
             <AppIcon name="search" size={18} color={C.surface} />
           )}
         </TouchableOpacity>
       </View>
+      {!!searchError && (
+        <View style={{ paddingHorizontal: 20 }}>
+          <FieldError message={searchError} />
+        </View>
+      )}
 
       {/* Results */}
       <FlatList
+        keyboardShouldPersistTaps="handled"
         data={results}
         keyExtractor={(item) => item.uid}
         contentContainerStyle={styles.list}
@@ -233,7 +273,7 @@ export default function AddFriendScreen({ navigation }) {
           )
         }
       />
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

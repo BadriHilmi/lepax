@@ -1,5 +1,9 @@
 // App.js
-import { ActivityIndicator, View } from "react-native";
+import { View } from "react-native";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import AppLoader from "./components/ui/AppLoader";
+import { DialogProvider } from "./context/DialogContext";
+import { C } from "./constants/theme";
 import { StatusBar } from "expo-status-bar";
 import { useFonts } from "expo-font";
 import { Syne_700Bold } from "@expo-google-fonts/syne";
@@ -29,20 +33,24 @@ export default function App() {
           flex: 1,
           justifyContent: "center",
           alignItems: "center",
-          backgroundColor: "#F7F1E6",
+          backgroundColor: C.bg,
         }}
       >
-        <ActivityIndicator size="large" color="#17766A" />
+        <AppLoader size="large" accessibilityLabel="Starting Lepax" />
       </View>
     );
   }
 
   return (
-    <ToastProvider>
-      <AuthProvider>
-        <StatusBar style="dark" />
-        <AppNavigator />
-      </AuthProvider>
-    </ToastProvider>
+    <SafeAreaProvider>
+      <ToastProvider>
+        <DialogProvider>
+          <AuthProvider>
+            <StatusBar style="dark" />
+            <AppNavigator />
+          </AuthProvider>
+        </DialogProvider>
+      </ToastProvider>
+    </SafeAreaProvider>
   );
 }

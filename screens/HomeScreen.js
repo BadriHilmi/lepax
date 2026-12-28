@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  ActivityIndicator,
   FlatList,
   Image,
   Modal,
@@ -14,6 +13,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   Bell,
+  ChartNoAxesColumn,
   CalendarDays,
   ChevronRight,
   MapPin,
@@ -26,11 +26,13 @@ import { rsvp } from "../firebase/plans";
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
 import { usePlans } from "../context/PlansContext";
-import { useToast } from "../context/ToastContext";
+import { useToast, usePauseToasts } from "../context/ToastContext";
+import AppLoader from "../components/ui/AppLoader";
 import { C, Families, Brutalist, VIBES } from "../constants/theme";
 import Avatar from "../components/Avatar";
 import VibeTag from "../components/VibeTag";
 import { countdown, distanceKm, matchesDay } from "../utils/plans";
+import { openTopics, activityResult, canVote } from "../utils/polls";
 
 const mascot = require("../assets/jom.png");
 const dateLabel = (date) =>
@@ -68,6 +70,9 @@ function PlanCard({ plan, open, km, onVibe }) {
   const { showToast } = useToast();
   const [busy, setBusy] = useState(false);
   const host = plan.hostId === user.uid;
+  const polls = openTopics(plan, now);
+  const pendingVote = polls.some((k) => plan[k].votes[user.uid] == null);
+  const activity = activityResult(plan);
   const people = plan.joinedBy ?? [];
   const joined = people.includes(user.uid);
   const full = !!plan.capacity && people.length >= plan.capacity;
@@ -125,6 +130,26 @@ function PlanCard({ plan, open, km, onVibe }) {
         <Text style={s.title} numberOfLines={2}>
           {plan.title}
         </Text>
+        {!!activity && <Text style={s.small}>Activity · {activity}</Text>}
+        {!!polls.length && (
+          <View
+            style={[
+              s.row,
+              { backgroundColor: C.sun, borderRadius: 10, padding: 9 },
+            ]}
+          >
+            <ChartNoAxesColumn color={C.ink} size={17} />
+            <Text style={[s.small, s.flex]}>
+              {polls.length} open {polls.length === 1 ? "poll" : "polls"} ·{" "}
+              {pendingVote
+                ? canVote(plan, user.uid)
+                  ? "Vote now"
+                  : "View polls"
+                : "Voted"}{" "}
+              →
+            </Text>
+          </View>
+        )}
         <View style={s.row}>
           <CalendarDays color={C.accent} size={16} />
           <Text style={[s.small, s.flex]}>{dateLabel(plan.date)}</Text>
@@ -182,7 +207,7 @@ function PlanCard({ plan, open, km, onVibe }) {
           style={[s.action, !canJoin && { backgroundColor: C.surfaceWarm }]}
         >
           {busy ? (
-            <ActivityIndicator color={C.surface} />
+            <AppLoader color={C.surface} accessibilityLabel="Joining plan" />
           ) : (
             <Text style={[s.small, canJoin && { color: C.surface }]}>
               {canJoin
@@ -242,23 +267,9 @@ function Feed({ data, navigation, onVibe, empty, action, onAction, header }) {
         />
       )}
       ListEmptyComponent={
-        loading ? (
-          <View style={s.stack}>
-            {[1, 2].map((n) => (
-              <View key={n} style={[s.card, { opacity: 0.5 }]}>
-                {[45, 85, 60].map((width) => (
-                  <View
-                    key={width}
-                    style={{
-                      width: width + "%",
-                      height: 17,
-                      borderRadius: 5,
-                      backgroundColor: C.sand,
-                    }}
-                  />
-                ))}
-              </View>
-            ))}
+        refreshing ? null : loading ? (
+          <View style={s.empty}>
+            <AppLoader size="large" label="Loading plans…" />
           </View>
         ) : failed ? null : (
           <View style={s.empty}>
@@ -362,6 +373,7 @@ export default function HomeScreen({ navigation }) {
   const [kind, setKind] = useState("All");
   const [radius, setRadius] = useState("Anywhere");
   const [sheet, setSheet] = useState(false);
+  usePauseToasts(sheet);
   const swipe = useMemo(
     () =>
       PanResponder.create({

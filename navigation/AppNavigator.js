@@ -3,7 +3,8 @@ import { Fragment } from "react";
 import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
-import { View, ActivityIndicator, Pressable } from "react-native";
+import { View, Pressable } from "react-native";
+import AppLoader from "../components/ui/AppLoader";
 import { useAuth } from "../context/AuthContext";
 import { C, Typography } from "../constants/theme";
 import {
@@ -106,7 +107,7 @@ export default function AppNavigator() {
       <View
         style={{ flex: 1, backgroundColor: C.bg, justifyContent: "center" }}
       >
-        <ActivityIndicator color={C.primary} />
+        <AppLoader size="large" label="Opening Lepax…" />
       </View>
     );
 
@@ -126,6 +127,14 @@ export default function AppNavigator() {
               <Stack.Screen name="PlanDetail" component={PlanDetailScreen} />
               <Stack.Screen name="CreatePlan" component={CreatePlanScreen} />
               <Stack.Screen name="AddFriend" component={AddFriendScreen} />
+              {__DEV__ && (
+                <Stack.Screen
+                  name="FeedbackPreview"
+                  getComponent={() =>
+                    require("../screens/FeedbackPreviewScreen").default
+                  }
+                />
+              )}
               <Stack.Screen
                 name="FriendRequests"
                 component={FriendRequestsScreen}

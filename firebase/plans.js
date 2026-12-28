@@ -2,12 +2,38 @@ import {
   arrayUnion,
   arrayRemove,
   collection,
+  deleteField,
   doc,
+  FieldPath,
   increment,
   runTransaction,
   serverTimestamp,
   writeBatch,
 } from "firebase/firestore";
+import { pollChange, pollEdits } from "../utils/polls.js";
+
+export async function updatePoll(db, planId, uid, topic, action) {
+  const ref = doc(db, "plans", planId);
+  const change =
+    action.type === "start"
+      ? { ...action, id: doc(collection(db, "plans")).id }
+      : action;
+  await runTransaction(db, async (tx) => {
+    const plan = (await tx.get(ref)).data();
+    const fields = pollChange(plan, uid, topic, change);
+    if (change.type === "start") fields[topic].startedAt = serverTimestamp();
+    if (change.type === "vote") {
+      tx.update(
+        ref,
+        new FieldPath(topic, "votes", uid),
+        change.index ?? deleteField(),
+      );
+      return;
+    }
+    if (change.type === "confirm") fields.updatedAt = serverTimestamp();
+    tx.update(ref, fields);
+  });
+}
 
 export function linkOK(value) {
   if (!value) return true;
@@ -68,7 +94,7 @@ export async function savePlan(
   db,
   profile,
   values,
-  { editId, source, draft = false, id } = {},
+  { editId, source, draft = false, id, originalPlan } = {},
 ) {
   const data = makePlan(values, draft);
   const ref =
@@ -95,7 +121,8 @@ export async function savePlan(
     if (original && (await tx.get(original)).exists())
       tx.update(original, { forks: increment(1) });
     const fields = { ...data, updatedAt: serverTimestamp() };
-    if (editId) tx.update(ref, fields);
+    if (editId)
+      tx.update(ref, { ...fields, ...pollEdits(existing, data, originalPlan) });
     else
       tx.set(ref, {
         ...fields,

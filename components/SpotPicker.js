@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  ActivityIndicator,
   Keyboard,
   StyleSheet,
   Text,
@@ -14,14 +13,24 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Star, List, Map as MapIcon, Search } from "lucide-react-native";
 import { useAuth } from "../context/AuthContext";
 import MapPicker from "./MapPicker";
+import AppLoader from "./ui/AppLoader";
 import AppIcon from "./AppIcon";
+import { FieldError } from "./FormField";
 
 function distanceLabel(meters) {
   if (meters == null) return "";
   return meters < 1000 ? meters + " m" : (meters / 1000).toFixed(1) + " km";
 }
 
-export default function SpotPicker({ location, coord, manualPin, onChange }) {
+export default function SpotPicker({
+  location,
+  coord,
+  manualPin,
+  onChange,
+  inputRef,
+  onInputFocus,
+  error,
+}) {
   const { user } = useAuth();
   const key = "lepax:places:" + user.uid;
   const [saved, setSaved] = useState({ recent: [], stars: [] });
@@ -140,6 +149,8 @@ export default function SpotPicker({ location, coord, manualPin, onChange }) {
       </View>
       <View style={s.field}>
         <TextInput
+          ref={inputRef}
+          onFocus={onInputFocus}
           style={s.input}
           accessibilityLabel="Venue name or address"
           placeholder="Search a café, mamak or town"
@@ -162,6 +173,7 @@ export default function SpotPicker({ location, coord, manualPin, onChange }) {
           <Search size={19} color={C.surface} />
         </TouchableOpacity>
       </View>
+      <FieldError message={error} />
       <Text style={s.note}>
         {area
           ? "Explore within 10 km of the search pin"
@@ -274,7 +286,7 @@ export default function SpotPicker({ location, coord, manualPin, onChange }) {
           </TouchableOpacity>
         )}
       </View>
-      {search && !result && <ActivityIndicator color={C.primary} />}
+      {search && !result && <AppLoader label="Searching for places…" />}
       {result?.error && (
         <TouchableOpacity onPress={() => start({ ...search })}>
           <Text style={s.meta}>

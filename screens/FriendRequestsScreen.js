@@ -8,20 +8,22 @@ import {
   TouchableOpacity,
   StyleSheet,
   Platform,
-  Alert,
-  ActivityIndicator,
   StatusBar,
 } from "react-native";
 import { collection, query, where, onSnapshot } from "firebase/firestore";
 import { respondToFriend } from "../firebase/accounts";
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
+import { useDialog } from "../context/DialogContext";
+import { errorDialog } from "../utils/feedback";
 import { C, Typography } from "../constants/theme";
 import Avatar from "../components/Avatar";
 import AppIcon from "../components/AppIcon";
+import AppLoader from "../components/ui/AppLoader";
 
 export default function FriendRequestsScreen({ navigation }) {
   const { user } = useAuth();
+  const { showDialog } = useDialog();
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [retry, setRetry] = useState(0);
@@ -56,9 +58,12 @@ export default function FriendRequestsScreen({ navigation }) {
     try {
       await respondToFriend(db, user.uid, req, accept);
     } catch {
-      Alert.alert(
-        "Couldn't update this request",
-        "Check your connection and try again.",
+      showDialog(
+        errorDialog(
+          "Couldn't update this request",
+          `Check your connection and try ${accept ? "accepting" : "declining"} the request from @${req.fromUsername} again.`,
+          () => respond(req, accept),
+        ),
       );
     } finally {
       setProcessing(null);
@@ -102,7 +107,7 @@ export default function FriendRequestsScreen({ navigation }) {
               </View>
               <View style={styles.rowActions}>
                 {isProcessing ? (
-                  <ActivityIndicator color={C.primary} />
+                  <AppLoader accessibilityLabel="Updating request" />
                 ) : (
                   <>
                     <TouchableOpacity
@@ -132,7 +137,7 @@ export default function FriendRequestsScreen({ navigation }) {
               <Text>Requests unavailable · Retry</Text>
             </TouchableOpacity>
           ) : loading ? (
-            <ActivityIndicator color={C.primary} />
+            <AppLoader size="large" label="Loading requests…" />
           ) : (
             <View style={styles.empty}>
               <View style={styles.emptyIcon}>

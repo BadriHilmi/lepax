@@ -1,11 +1,14 @@
 import { createContext, useContext, useEffect, useState } from "react";
-import { onAuthStateChanged } from "firebase/auth";
+import { onAuthStateChanged, signOut } from "firebase/auth";
+import { useDialog } from "./DialogContext";
+import { logoutConfirmation } from "../utils/confirmations";
 import { doc, onSnapshot } from "firebase/firestore";
 import { auth, db } from "../firebase/config";
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
+  const { showDialog } = useDialog();
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -43,9 +46,19 @@ export function AuthProvider({ children }) {
   }, [attempt]);
 
   const retryProfile = () => setAttempt((n) => n + 1);
+  function requestLogout(unsaved) {
+    showDialog(logoutConfirmation(() => signOut(auth), unsaved));
+  }
   return (
     <AuthContext.Provider
-      value={{ user, profile, loading, profileError, retryProfile }}
+      value={{
+        user,
+        profile,
+        loading,
+        profileError,
+        retryProfile,
+        requestLogout,
+      }}
     >
       {children}
     </AuthContext.Provider>

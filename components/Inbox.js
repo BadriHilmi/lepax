@@ -1,14 +1,18 @@
-import { View, Text, Pressable, StyleSheet, Alert } from "react-native";
+import { View, Text, Pressable, StyleSheet } from "react-native";
 import { doc, updateDoc } from "firebase/firestore";
 import { Bell, Monitor, MapPin } from "lucide-react-native";
 import { db } from "../firebase/config";
 import { usePlans } from "../context/PlansContext";
+import { openTopics } from "../utils/polls";
 import { useAuth } from "../context/AuthContext";
+import { useDialog } from "../context/DialogContext";
+import { errorDialog } from "../utils/feedback";
 import { C, Families, Brutalist } from "../constants/theme";
 
 export default function Inbox({ navigation }) {
-  const { lists, nudges, outgoing, friends, refresh } = usePlans();
+  const { lists, nudges, outgoing, friends, refresh, now } = usePlans();
   const { user } = useAuth();
+  const { showDialog } = useDialog();
   const invitations = lists.invited.filter(
     (p) => !p.maybeBy?.includes(user.uid),
   );
@@ -21,7 +25,15 @@ export default function Inbox({ navigation }) {
     try {
       await updateDoc(doc(db, "nudges", n.id), fields);
     } catch {
-      Alert.alert("Couldn't save this response", "Please try again.");
+      showDialog(
+        errorDialog(
+          fields.response
+            ? "Couldn’t save your reply"
+            : "Couldn’t dismiss the nudge",
+          `Check your connection and try again.\n\n${n.message}`,
+          () => update(n, fields),
+        ),
+      );
     }
   }
   function create(uid, username) {
@@ -52,7 +64,9 @@ export default function Inbox({ navigation }) {
             {"\n"}
             {p.location}
           </Text>
-          <Text style={s.subtitle}>View & RSVP →</Text>
+          <Text style={s.subtitle}>
+            {openTopics(p, now).length ? "Vote & RSVP →" : "View & RSVP →"}
+          </Text>
         </Pressable>
       ))}
       {(!nudges || !outgoing) && (

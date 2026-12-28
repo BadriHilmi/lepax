@@ -1,24 +1,35 @@
 // screens/ProfileScreen.js
 import { usePlans } from "../context/PlansContext";
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
+import { useFocusEffect } from "@react-navigation/native";
+import { useDialog } from "../context/DialogContext";
+import { errorDialog } from "../utils/feedback";
+import { discardChanges } from "../utils/confirmations";
 import {
   View,
   Text,
   ScrollView,
   TouchableOpacity,
+  KeyboardAvoidingView,
   TextInput,
   StyleSheet,
-  Platform,
-  Alert,
-  ActivityIndicator,
-  StatusBar,
+  BackHandler,
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import * as ImagePicker from "expo-image-picker";
 import { doc, updateDoc } from "firebase/firestore";
-import { signOut, sendEmailVerification, reload } from "firebase/auth";
-import { auth, db } from "../firebase/config";
+import { sendEmailVerification, reload } from "firebase/auth";
+import { db } from "../firebase/config";
+import AppLoader from "../components/ui/AppLoader";
+import AppButton from "../components/ui/AppButton";
 import { useAuth } from "../context/AuthContext";
-import { C, Typography, Families, Brutalist } from "../constants/theme";
+import {
+  C,
+  Typography,
+  Families,
+  Brutalist,
+  Spacing,
+} from "../constants/theme";
 import Avatar from "../components/Avatar";
 import AppIcon from "../components/AppIcon";
 
@@ -57,7 +68,8 @@ async function uploadToCloudinary(uri, uid) {
 // ──────────────────────────────────────────────────────────────────────────────
 
 export default function ProfileScreen({ navigation }) {
-  const { user, profile } = useAuth();
+  const { user, profile, requestLogout } = useAuth();
+  const { showDialog } = useDialog();
   const [verified, setVerified] = useState(user.emailVerified);
   const [sending, setSending] = useState(false);
   async function verify() {
@@ -67,235 +79,337 @@ export default function ProfileScreen({ navigation }) {
       if (user.emailVerified) setVerified(true);
       else {
         await sendEmailVerification(user);
-        Alert.alert(
-          "Check your inbox",
-          "Open the verification link and return here to check your email status.",
-        );
+        showDialog({
+          type: "success",
+          title: "Verification email sent",
+          message:
+            "Open the link in your email, then come back and tap Verify email again.",
+        });
       }
-    } catch {
-      Alert.alert("Couldn't verify email", "Wait a moment and try again.");
+    } catch (err) {
+      showDialog(
+        errorDialog(
+          "Couldn’t verify your email",
+          err.code === "auth/too-many-requests"
+            ? "Too many attempts. Wait a few minutes before trying again."
+            : "Check your connection and try again. If your email is still unverified, we’ll send a new link.",
+          err.code === "auth/too-many-requests" ? undefined : verify,
+        ),
+      );
     } finally {
       setSending(false);
     }
   }
-  const bioInputRef = useRef(null);
+  const scroll = useRef(null);
+  const bioTop = useRef(0);
   const [bio, setBio] = useState(profile?.bio ?? "");
   const [editing, setEditing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const { hosted: myPlans, loading: loadingPlans, friends } = usePlans();
+  const dirty = editing && bio.trim() !== (profile.bio ?? "").trim();
+  const finishEditing = useCallback(
+    (leave = false) => {
+      if (saving) return;
+      function finish() {
+        setEditing(false);
+        setBio(profile.bio ?? "");
+        if (leave) navigation.goBack();
+      }
+      if (dirty) {
+        showDialog(
+          discardChanges(
+            "Discard bio changes?",
+            "Your saved bio will stay as it was.",
+            finish,
+          ),
+        );
+      } else finish();
+    },
+    [dirty, navigation, profile.bio, saving, showDialog],
+  );
+  // Profile is a tab. Android Back can switch tabs without removing the route.
+  useFocusEffect(
+    useCallback(() => {
+      if (!editing) return;
+      const back = BackHandler.addEventListener("hardwareBackPress", () => {
+        finishEditing(true);
+        return true;
+      });
+      return () => back.remove();
+    }, [editing, finishEditing]),
+  );
 
   const handleAvatarChange = async () => {
-    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (status !== "granted") {
-      Alert.alert(
-        "Permission needed",
-        "Allow photo access to change your avatar.",
+    if (uploading) return;
+    try {
+      const { status } =
+        await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (status !== "granted") {
+        showDialog({
+          type: "warning",
+          title: "Photo access needed",
+          message:
+            "Allow photo access in your device settings to choose a profile picture.",
+        });
+        return;
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: "images",
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.7,
+      });
+      if (!result.canceled) await saveAvatar(result.assets[0].uri);
+    } catch {
+      showDialog(
+        errorDialog(
+          "Couldn’t open your photos",
+          "Check photo access and try again.",
+          handleAvatarChange,
+        ),
       );
-      return;
     }
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: "images",
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 0.7,
-    });
-    if (result.canceled) return;
+  };
 
+  async function saveAvatar(uri) {
     setUploading(true);
     try {
-      const uri = result.assets[0].uri;
       const url = await uploadToCloudinary(uri, user.uid);
       await updateDoc(doc(db, "users", user.uid), { avatarUrl: url });
-    } catch (err) {
-      Alert.alert("Upload failed", err.message);
+    } catch {
+      showDialog(
+        errorDialog(
+          "Couldn’t save your photo",
+          "Check your connection and retry with the same photo, or cancel to choose another.",
+          () => saveAvatar(uri),
+        ),
+      );
     } finally {
       setUploading(false);
     }
-  };
+  }
 
   const handleSave = async () => {
     setSaving(true);
     try {
       await updateDoc(doc(db, "users", user.uid), { bio: bio.trim() });
       setEditing(false);
-    } catch (err) {
-      Alert.alert("Error", err.message);
+    } catch {
+      showDialog(
+        errorDialog(
+          "Couldn’t save your bio",
+          "Your edits are still here. Check your connection and try again.",
+          handleSave,
+        ),
+      );
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <View style={styles.root}>
-      <View style={styles.navBar}>
-        <TouchableOpacity
-          onPress={() => navigation.goBack()}
-          style={{ width: 60 }}
-        >
-          <Text style={styles.back}>← Back</Text>
-        </TouchableOpacity>
-        <Text style={styles.navTitle}>Profile</Text>
-        <TouchableOpacity
-          style={{ width: 60, alignItems: "flex-end" }}
-          onPress={() => {
-            if (editing) {
-              setBio(profile?.bio ?? "");
-            }
-            setEditing(!editing);
+    <KeyboardAvoidingView style={styles.root} behavior="padding">
+      <SafeAreaView edges={["top", "left", "right"]} style={styles.root}>
+        <ScrollView
+          ref={scroll}
+          keyboardShouldPersistTaps="handled"
+          onKeyboardDidShow={() => {
+            if (editing)
+              scroll.current?.scrollTo({
+                y: Math.max(0, bioTop.current - Spacing.md),
+                animated: false,
+              });
           }}
+          contentContainerStyle={styles.content}
+          showsVerticalScrollIndicator={false}
         >
-          <Text style={styles.editText}>{editing ? "Cancel" : "Edit"}</Text>
-        </TouchableOpacity>
-      </View>
-
-      <ScrollView
-        contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
-      >
-        {/* Avatar */}
-        <View style={styles.profileTop}>
-          <TouchableOpacity
-            onPress={handleAvatarChange}
-            style={styles.avatarWrap}
-          >
-            {uploading ? (
-              <View style={styles.avatarLoader}>
-                <ActivityIndicator color={C.primary} />
+          {/* Avatar */}
+          <View style={styles.profileTop}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Change profile photo"
+              onPress={handleAvatarChange}
+              disabled={uploading}
+              style={styles.avatarWrap}
+            >
+              {uploading ? (
+                <View style={styles.avatarLoader}>
+                  <AppLoader accessibilityLabel="Uploading photo" />
+                </View>
+              ) : (
+                <Avatar
+                  uri={profile?.avatarUrl}
+                  username={profile?.username}
+                  size={80}
+                />
+              )}
+              <View style={styles.editBadge}>
+                <AppIcon name="pencil" size={12} color={C.text} />
               </View>
-            ) : (
-              <Avatar
-                uri={profile?.avatarUrl}
-                username={profile?.username}
-                size={80}
-              />
-            )}
-            <View style={styles.editBadge}>
-              <AppIcon name="pencil" size={12} color={C.text} />
-            </View>
-          </TouchableOpacity>
-          <Text style={styles.username}>@{profile?.username}</Text>
-          <Text style={styles.email}>{user.email}</Text>
-          <TouchableOpacity
-            disabled={verified || sending}
-            onPress={verify}
-            style={{ padding: 10 }}
+            </TouchableOpacity>
+            <Text style={styles.username}>@{profile?.username}</Text>
+            <Text style={styles.email}>{user.email}</Text>
+            <TouchableOpacity
+              disabled={verified || sending}
+              onPress={verify}
+              style={{ padding: 10 }}
+            >
+              <Text style={styles.editText}>
+                {verified
+                  ? "Email verified ✓"
+                  : sending
+                    ? "Checking…"
+                    : "Verify email"}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Stats */}
+          <View style={styles.statsCard}>
+            <Stat
+              label="Plans hosted"
+              value={myPlans.filter((p) => p.date).length}
+            />
+            <View style={styles.statDiv} />
+            <Stat
+              label="Forks received"
+              value={myPlans.reduce((sum, p) => sum + (p.forks ?? 0), 0)}
+            />
+            <View style={styles.statDiv} />
+            <Stat label="Friends" value={friends.length} />
+          </View>
+
+          {/* Bio */}
+          <View
+            style={styles.section}
+            onLayout={(event) => {
+              bioTop.current = event.nativeEvent.layout.y;
+            }}
           >
-            <Text style={styles.editText}>
-              {verified
-                ? "Email verified ✓"
-                : sending
-                  ? "Checking…"
-                  : "Verify email"}
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* Stats */}
-        <View style={styles.statsCard}>
-          <Stat
-            label="Plans hosted"
-            value={myPlans.filter((p) => p.date).length}
-          />
-          <View style={styles.statDiv} />
-          <Stat
-            label="Forks received"
-            value={myPlans.reduce((sum, p) => sum + (p.forks ?? 0), 0)}
-          />
-          <View style={styles.statDiv} />
-          <Stat label="Friends" value={friends.length} />
-        </View>
-
-        {/* Bio */}
-        <View style={styles.section}>
-          <Text style={styles.sectionLabel}>Bio</Text>
-          {editing ? (
-            <>
-              <TextInput
-                ref={bioInputRef}
-                style={styles.bioInput}
-                value={bio}
-                onChangeText={setBio}
-                multiline
-                placeholder="Tell people what kind of plans you like..."
-                placeholderTextColor={C.muted}
-                maxLength={160}
-              />
+            <View style={styles.bioHeader}>
+              <Text style={styles.sectionLabel}>Bio</Text>
               <TouchableOpacity
-                style={[styles.saveBtn, saving && { opacity: 0.6 }]}
-                onPress={handleSave}
+                accessibilityRole="button"
+                accessibilityLabel={editing ? "Cancel bio editing" : "Edit bio"}
+                style={styles.editBio}
                 disabled={saving}
+                onPress={() => {
+                  if (editing) return finishEditing();
+                  setBio(profile.bio ?? "");
+                  setEditing(true);
+                }}
               >
-                {saving ? (
-                  <ActivityIndicator color="#fff" />
-                ) : (
-                  <Text style={styles.saveBtnText}>Save changes</Text>
+                {!editing && (
+                  <AppIcon name="pencil" size={16} color={C.primary} />
                 )}
+                <Text style={styles.editText}>
+                  {editing ? "Cancel" : "Edit"}
+                </Text>
               </TouchableOpacity>
-            </>
-          ) : (
-            <Text style={styles.bioText}>{profile?.bio || "No bio yet."}</Text>
-          )}
-        </View>
-
-        {/* My Plans */}
-        <View style={styles.section}>
-          <Text style={styles.sectionLabel}>Plans you've made</Text>
-          {loadingPlans ? (
-            <ActivityIndicator color={C.primary} />
-          ) : myPlans.length === 0 ? (
-            <Text style={styles.bioText}>
-              No plans yet. Create your first one!
-            </Text>
-          ) : (
-            <View style={styles.planList}>
-              {myPlans.slice(0, 5).map((plan) => (
-                <TouchableOpacity
-                  key={plan.id}
-                  style={styles.planCard}
-                  onPress={() =>
-                    navigation.navigate("PlanDetail", { planId: plan.id })
-                  }
-                  activeOpacity={0.85}
-                >
-                  <View style={styles.planTop}>
-                    <Text style={styles.planTitle}>{plan.title}</Text>
-                    <Text style={styles.planVisibility}>{plan.visibility}</Text>
-                  </View>
-                  <MetaLine icon="mapPin" text={plan.location} />
-                  <MetaLine
-                    icon="calendar"
-                    text={
-                      plan.date
-                        ? new Date(plan.date).toLocaleDateString([], {
-                            weekday: "short",
-                            day: "numeric",
-                            month: "short",
-                          })
-                        : "Date TBD"
-                    }
-                  />
-                  <MetaLine
-                    icon="users"
-                    text={`${plan.joinedBy?.length ?? 0} going · ${
-                      plan.forks ?? 0
-                    } forks`}
-                  />
-                </TouchableOpacity>
-              ))}
             </View>
-          )}
-        </View>
+            {editing ? (
+              <>
+                <TextInput
+                  autoFocus
+                  accessibilityLabel="Bio"
+                  editable={!saving}
+                  style={styles.bioInput}
+                  value={bio}
+                  onChangeText={setBio}
+                  multiline
+                  placeholder="Tell people what kind of plans you like..."
+                  placeholderTextColor={C.muted}
+                  maxLength={160}
+                />
+                <AppButton
+                  label="Save changes"
+                  onPress={handleSave}
+                  loading={saving}
+                  loadingLabel="Saving…"
+                />
+              </>
+            ) : (
+              <Text style={styles.bioText}>
+                {profile?.bio || "No bio yet."}
+              </Text>
+            )}
+          </View>
 
-        {/* Logout */}
-        <TouchableOpacity
-          style={styles.logoutBtn}
-          onPress={() => signOut(auth)}
-        >
-          <Text style={styles.logoutText}>Log out</Text>
-        </TouchableOpacity>
-      </ScrollView>
-    </View>
+          {/* My Plans */}
+          <View style={styles.section}>
+            <Text style={styles.sectionLabel}>Plans you've made</Text>
+            {loadingPlans ? (
+              <AppLoader size="large" label="Loading your plans…" />
+            ) : myPlans.length === 0 ? (
+              <Text style={styles.bioText}>
+                No plans yet. Create your first one!
+              </Text>
+            ) : (
+              <View style={styles.planList}>
+                {myPlans.slice(0, 5).map((plan) => (
+                  <TouchableOpacity
+                    key={plan.id}
+                    style={styles.planCard}
+                    onPress={() =>
+                      navigation.navigate("PlanDetail", { planId: plan.id })
+                    }
+                    activeOpacity={0.85}
+                  >
+                    <View style={styles.planTop}>
+                      <Text style={styles.planTitle}>{plan.title}</Text>
+                      <Text style={styles.planVisibility}>
+                        {plan.visibility}
+                      </Text>
+                    </View>
+                    <MetaLine icon="mapPin" text={plan.location} />
+                    <MetaLine
+                      icon="calendar"
+                      text={
+                        plan.date
+                          ? new Date(plan.date).toLocaleDateString([], {
+                              weekday: "short",
+                              day: "numeric",
+                              month: "short",
+                            })
+                          : "Date TBD"
+                      }
+                    />
+                    <MetaLine
+                      icon="users"
+                      text={`${plan.joinedBy?.length ?? 0} going · ${
+                        plan.forks ?? 0
+                      } forks`}
+                    />
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+          </View>
+
+          {__DEV__ && (
+            <AppButton
+              variant="secondary"
+              label="Preview UI feedback"
+              onPress={() => navigation.navigate("FeedbackPreview")}
+            />
+          )}
+
+          {/* Logout */}
+          <TouchableOpacity
+            style={styles.logoutBtn}
+            disabled={saving || uploading}
+            onPress={() =>
+              requestLogout(
+                dirty ? "Your unsaved bio changes will be lost." : undefined,
+              )
+            }
+          >
+            <Text style={styles.logoutText}>Log out</Text>
+          </TouchableOpacity>
+        </ScrollView>
+      </SafeAreaView>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -321,27 +435,26 @@ function MetaLine({ icon, text }) {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.bg },
-  center: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    backgroundColor: C.bg,
-  },
-
-  navBar: {
+  bioHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    paddingHorizontal: 20,
-    paddingTop:
-      Platform.OS === "ios" ? 56 : (StatusBar.currentHeight || 0) + 12,
-    paddingBottom: 12,
-    borderBottomWidth: Brutalist.borderWidth,
-    borderColor: Brutalist.borderColor,
+    flexWrap: "wrap",
+    gap: Spacing.sm,
   },
-  back: { fontSize: 14, color: C.primary, fontFamily: Families.bold },
-  navTitle: { fontSize: 16, fontFamily: Families.display, color: C.text },
-  editText: { fontSize: 14, color: C.primary, fontFamily: Families.bold },
+  editBio: {
+    minHeight: 48,
+    minWidth: 48,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.sm,
+  },
+  editText: {
+    fontSize: Typography.md,
+    color: C.primary,
+    fontFamily: Families.bold,
+  },
 
   content: { padding: 24, gap: 28, paddingBottom: 60 },
 
@@ -426,17 +539,6 @@ const styles = StyleSheet.create({
     minHeight: 80,
     textAlignVertical: "top",
   },
-  saveBtn: {
-    backgroundColor: C.primary,
-    padding: 13,
-    borderRadius: 8,
-    borderWidth: Brutalist.borderWidth,
-    borderColor: Brutalist.borderColor,
-    ...Brutalist.btnShadow,
-    alignItems: "center",
-  },
-  saveBtnText: { color: C.surface, fontFamily: Families.bold, fontSize: 14 },
-
   logoutBtn: {
     backgroundColor: C.surfaceWarm,
     borderRadius: 8,

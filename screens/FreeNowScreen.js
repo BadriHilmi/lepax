@@ -1,10 +1,11 @@
 // screens/FreeNowScreen.js
 // Invite friends without inferring their availability.
 import { usePlans } from "../context/PlansContext";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   View,
   Text,
+  KeyboardAvoidingView,
   TextInput,
   Keyboard,
   FlatList,
@@ -36,6 +37,11 @@ export default function FreeNowScreen({ navigation }) {
   const { showToast } = useToast();
   const { friends, loading, failed, refresh, now, outgoing } = usePlans();
   const [status, setStatus] = useState(profile.freeStatus || "");
+  const list = useRef(null);
+  const [editing, setEditing] = useState(false);
+  function showStatus() {
+    list.current?.scrollToOffset({ offset: 0, animated: false });
+  }
   const [busy, setBusy] = useState(false);
   const free = (person) => person.freeUntil > now;
   const eligible = friends.filter(free);
@@ -43,6 +49,7 @@ export default function FreeNowScreen({ navigation }) {
     .filter((n) => !n.read && n.createdAt?.toMillis?.() > now - 3600000)
     .map((n) => n.toUid);
   async function publish(hours) {
+    if (busy) return;
     Keyboard.dismiss();
     setBusy(true);
     try {
@@ -89,7 +96,7 @@ export default function FreeNowScreen({ navigation }) {
   }
 
   return (
-    <View style={styles.root}>
+    <KeyboardAvoidingView style={styles.root} behavior="padding">
       <View style={styles.header}>
         <View style={styles.headerTop}>
           <View>
@@ -114,6 +121,10 @@ export default function FreeNowScreen({ navigation }) {
       </View>
 
       <FlatList
+        ref={list}
+        onKeyboardDidShow={() => {
+          if (editing) showStatus();
+        }}
         keyboardShouldPersistTaps="handled"
         ListHeaderComponent={
           <View style={{ gap: 12, marginBottom: 18 }}>
@@ -134,6 +145,14 @@ export default function FreeNowScreen({ navigation }) {
                   : "Free to lepak?"}
               </Text>
               <TextInput
+                accessibilityLabel="Availability status (optional)"
+                onFocus={() => {
+                  setEditing(true);
+                  showStatus();
+                }}
+                onBlur={() => setEditing(false)}
+                returnKeyType="done"
+                editable={!busy}
                 style={{
                   padding: 12,
                   borderRadius: 8,
@@ -256,12 +275,15 @@ export default function FreeNowScreen({ navigation }) {
         }
       />
 
-      <View style={styles.chatNote}>
-        <Text style={styles.chatNoteText}>
-          For actual chatting, use WhatsApp or Telegram — Lepax keeps it simple.
-        </Text>
-      </View>
-    </View>
+      {!editing && (
+        <View style={styles.chatNote}>
+          <Text style={styles.chatNoteText}>
+            For actual chatting, use WhatsApp or Telegram — Lepax keeps it
+            simple.
+          </Text>
+        </View>
+      )}
+    </KeyboardAvoidingView>
   );
 }
 
@@ -355,6 +377,8 @@ const styles = StyleSheet.create({
   },
 
   nudgeBtn: {
+    minHeight: 48,
+    justifyContent: "center",
     borderWidth: 1.8,
     borderColor: C.ink,
     backgroundColor: C.primary,

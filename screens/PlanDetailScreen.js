@@ -7,10 +7,8 @@ import {
   TouchableOpacity,
   StyleSheet,
   Platform,
-  Alert,
   Linking,
   Share,
-  ActivityIndicator,
   StatusBar,
 } from "react-native";
 import {
@@ -25,13 +23,17 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { linkOK, rsvp } from "../firebase/plans";
 import { chunks } from "../utils/plans";
+import { activityResult, topics } from "../utils/polls";
+import PlanPolls from "../components/PlanPolls";
 import { usePlans } from "../context/PlansContext";
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
 import { C, Typography, Families, Brutalist } from "../constants/theme";
 import VibeTag from "../components/VibeTag";
 import Avatar from "../components/Avatar";
-import AlertBox from "../components/AlertBox";
+import { useDialog } from "../context/DialogContext";
+import { deletePlanConfirmation } from "../utils/confirmations";
+import AppLoader from "../components/ui/AppLoader";
 import ScaleButton from "../components/ScaleButton";
 import MapPicker from "../components/MapPicker";
 import AppIcon from "../components/AppIcon";
@@ -44,7 +46,7 @@ export default function PlanDetailScreen({ route, navigation }) {
   const [plan, setPlan] = useState(null);
   const [loading, setLoading] = useState(true);
   const [joining, setJoining] = useState(false);
-  const [cancelAlertVisible, setCancelAlertVisible] = useState(false);
+  const { showDialog } = useDialog();
   const [retry, setRetry] = useState(0);
   const [failed, setFailed] = useState(false);
   const [people, setPeople] = useState([]);
@@ -90,14 +92,15 @@ export default function PlanDetailScreen({ route, navigation }) {
     };
   }, [attendeeIds]);
 
-  const handleDelete = async () => {
-    try {
-      await deleteDoc(doc(db, "plans", planId));
-      navigation.goBack();
-    } catch {
-      showToast("Couldn't cancel this plan. Try again.", "error");
-    }
-  };
+  function handleDelete() {
+    showDialog(
+      deletePlanConfirmation(plan, async () => {
+        await deleteDoc(doc(db, "plans", planId));
+        showToast(plan.date ? "Plan cancelled" : "Draft deleted", "success");
+        if (navigation.isFocused()) navigation.goBack();
+      }),
+    );
+  }
   async function respond(choice) {
     if (joining) return;
     setJoining(true);
@@ -127,7 +130,7 @@ export default function PlanDetailScreen({ route, navigation }) {
   if (loading)
     return (
       <View style={styles.center}>
-        <ActivityIndicator color={C.primary} />
+        <AppLoader size="large" label="Loading plan…" />
       </View>
     );
   if (!plan || failed)
@@ -166,6 +169,13 @@ export default function PlanDetailScreen({ route, navigation }) {
   );
   function editor(copy) {
     const { createdAt, updatedAt, ...data } = plan;
+    // Keep only the result needed for a loss warning while the live feed loads.
+    // Never pass votes, timestamps or poll results into a copied plan.
+    for (const topic of topics) {
+      const winner = data[topic]?.winner;
+      if (!copy && Number.isInteger(winner)) data[topic] = { winner };
+      else delete data[topic];
+    }
     navigation.navigate("CreatePlan", copy ? { copy: data } : { edit: data });
   }
   async function share() {
@@ -173,6 +183,7 @@ export default function PlanDetailScreen({ route, navigation }) {
       await Share.share({
         message: [
           plan.title,
+          activityResult(plan),
           new Date(plan.date).toLocaleString(),
           plan.location,
           !online &&
@@ -200,7 +211,7 @@ export default function PlanDetailScreen({ route, navigation }) {
         <Text style={styles.navTitle}>{plan.date ? "Plan" : "Draft"}</Text>
         {isHost ? (
           <TouchableOpacity
-            onPress={() => setCancelAlertVisible(true)}
+            onPress={handleDelete}
             style={{ width: 60, alignItems: "flex-end" }}
           >
             <Text style={styles.cancelText}>
@@ -289,6 +300,9 @@ export default function PlanDetailScreen({ route, navigation }) {
           <DetailRow icon="branch" label="Copies" value={plan.forks ?? 0} />
         </View>
 
+        {!!plan.date && (
+          <PlanPolls key={plan.id} plan={plan} uid={user.uid} now={now} />
+        )}
         {online ? (
           <View
             style={[
@@ -303,10 +317,17 @@ export default function PlanDetailScreen({ route, navigation }) {
               <TouchableOpacity
                 style={styles.forkBtn}
                 onPress={() =>
-                  Alert.alert("Open external link?", plan.link, [
-                    { text: "Cancel" },
-                    { text: "Open", onPress: () => open(plan.link) },
-                  ])
+                  showDialog({
+                    type: "confirm",
+                    title: "Open external link?",
+                    message: plan.link,
+                    showCancel: true,
+                    confirmText: "Open",
+                    loadingLabel: "Opening…",
+                    onConfirm: () => Linking.openURL(plan.link),
+                    failureMessage:
+                      "Couldn’t open this link. Try again or ask the host to check it.",
+                  })
                 }
               >
                 <Text style={styles.forkBtnText}>
@@ -489,22 +510,6 @@ export default function PlanDetailScreen({ route, navigation }) {
           )}
         </View>
       )}
-
-      {/* ── AlertBox — cancel plan confirmation ────────────────────────────────── */}
-      <AlertBox
-        visible={cancelAlertVisible}
-        type="confirm"
-        title={plan.date ? "Cancel plan?" : "Delete draft?"}
-        message="This will permanently delete the plan for everyone."
-        confirmText={plan.date ? "Yes, cancel it" : "Delete draft"}
-        cancelText="Keep it"
-        showCancel
-        onConfirm={() => {
-          setCancelAlertVisible(false);
-          handleDelete();
-        }}
-        onCancel={() => setCancelAlertVisible(false)}
-      />
     </View>
   );
 }

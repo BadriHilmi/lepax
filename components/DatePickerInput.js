@@ -1,6 +1,12 @@
 // components/DatePickerInput.js
 import { useState } from "react";
-import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  StyleSheet,
+  Keyboard,
+} from "react-native";
 import DateTimePickerModal from "react-native-modal-datetime-picker";
 import { C, Typography, Spacing, BorderRadius } from "../constants/theme";
 import AppIcon from "./AppIcon";
@@ -22,7 +28,10 @@ const DatePickerInput = ({
 }) => {
   const [isPickerVisible, setPickerVisible] = useState(false);
 
-  const showPicker = () => setPickerVisible(true);
+  const showPicker = () => {
+    Keyboard.dismiss();
+    setPickerVisible(true);
+  };
   const hidePicker = () => setPickerVisible(false);
 
   const handleConfirm = (selectedDate) => {

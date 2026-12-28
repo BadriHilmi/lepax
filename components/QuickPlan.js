@@ -11,6 +11,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Sparkles, ChevronDown, ChevronUp } from "lucide-react-native";
 import { C, Families } from "../constants/theme";
 import { parseQuickPlan } from "../utils/quickPlan";
+import { useDialog } from "../context/DialogContext";
+import { destructiveAction } from "../utils/confirmations";
 
 const examples = [
   [
@@ -24,13 +26,33 @@ const examples = [
   ["Manglish", "Esok mlm main Valorant kat Discord pkl 10 lah"],
 ];
 
-export default function QuickPlan({ uid, friends, onApply, onInputFocus }) {
-  const [expanded, setExpanded] = useState(false);
-  const [text, setText] = useState("");
+export default function QuickPlan({
+  uid,
+  friends,
+  onApply,
+  onInputFocus,
+  typing,
+  text,
+  setText,
+}) {
+  const { showDialog } = useDialog();
+  const [expanded, setExpanded] = useState(() => !!text.trim());
   const [preview, setPreview] = useState(null);
   function change(value) {
     setText(value);
     setPreview(null);
+  }
+  function loadExample(value) {
+    if (!text.trim() || examples.some(([, sample]) => sample === text))
+      return change(value);
+    showDialog(
+      destructiveAction({
+        title: "Replace your text?",
+        message: "This example will replace what you typed in Quick Plan.",
+        confirmText: "Replace",
+        onConfirm: () => change(value),
+      }),
+    );
   }
   async function previewPlan() {
     Keyboard.dismiss();
@@ -56,6 +78,16 @@ export default function QuickPlan({ uid, friends, onApply, onInputFocus }) {
   }
   const plan = preview?.input === text ? preview.plan : null;
   const Toggle = expanded ? ChevronUp : ChevronDown;
+  const previewButton = (
+    <TouchableOpacity
+      accessibilityRole="button"
+      disabled={!text.trim()}
+      style={[s.button, !text.trim() && { opacity: 0.5 }]}
+      onPress={previewPlan}
+    >
+      <Text style={s.cta}>Preview plan</Text>
+    </TouchableOpacity>
+  );
   return (
     <View style={s.card}>
       <TouchableOpacity
@@ -79,7 +111,7 @@ export default function QuickPlan({ uid, friends, onApply, onInputFocus }) {
           <TextInput
             autoFocus
             onFocus={onInputFocus}
-            style={s.input}
+            style={[s.input, typing && { maxHeight: 120 }]}
             accessibilityLabel="Describe your plan"
             multiline
             maxLength={500}
@@ -88,13 +120,14 @@ export default function QuickPlan({ uid, friends, onApply, onInputFocus }) {
             value={text}
             onChangeText={change}
           />
+          {typing && !plan && previewButton}
           <View style={s.row}>
             <Text style={s.body}>Try</Text>
             {examples.map(([label, value]) => (
               <TouchableOpacity
                 key={label}
                 style={s.chip}
-                onPress={() => change(value)}
+                onPress={() => loadExample(value)}
               >
                 <Text style={s.bold}>{label}</Text>
               </TouchableOpacity>
@@ -149,13 +182,7 @@ export default function QuickPlan({ uid, friends, onApply, onInputFocus }) {
               </TouchableOpacity>
             </View>
           ) : (
-            <TouchableOpacity
-              disabled={!text.trim()}
-              style={[s.button, !text.trim() && { opacity: 0.5 }]}
-              onPress={previewPlan}
-            >
-              <Text style={s.cta}>Preview plan</Text>
-            </TouchableOpacity>
+            !typing && previewButton
           )}
         </>
       )}

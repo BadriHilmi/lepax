@@ -43,10 +43,96 @@ service cloud.firestore {
 
     // Plans: authenticated users can read; only host can delete
     match /plans/{planId} {
+      function participant() {
+        return request.auth.uid in resource.data.get('invited', [])
+          || request.auth.uid in resource.data.get('joinedBy', [])
+          || request.auth.uid in resource.data.get('maybeBy', []);
+      }
+
+      function onlyOwnEntry(key) {
+        let uid = request.auth.uid;
+        let before = resource.data.get(key, []);
+        let after = request.resource.data.get(key, []);
+        return after is list && after.removeAll([uid]) == before.removeAll([uid])
+          && after.size() == after.removeAll([uid]).size() + (uid in after ? 1 : 0);
+      }
+
+      function ownRsvp() {
+        let next = request.resource.data;
+        let uid = request.auth.uid;
+        let going = uid in next.get("joinedBy", []);
+        let maybe = uid in next.get("maybeBy", []);
+        let no = uid in next.get("declinedBy", []);
+        return onlyChanges(["joinedBy", "maybeBy", "declinedBy"])
+          && resource.data.date != ""
+          && (participant() || resource.data.visibility == "public"
+            || (resource.data.visibility == "friends"
+              && uid in get(/databases/$(database)/documents/users/$(resource.data.hostId)).data.friends))
+          && onlyOwnEntry("joinedBy") && onlyOwnEntry("maybeBy") && onlyOwnEntry("declinedBy")
+          && (going ? 1 : 0) + (maybe ? 1 : 0) + (no ? 1 : 0) <= 1
+          && (!going || next.get("capacity", 0) == 0 || next.joinedBy.size() <= next.capacity);
+      }
+
+      function validVote(key) {
+        let uid = request.auth.uid;
+        let old = resource.data[key];
+        let next = request.resource.data[key];
+        let votes = next.votes;
+        let choice = votes.get(uid, -1);
+        return old.winner == null
+          && (!("hours" in old) ||
+            (request.time.toMillis() - old.startedAt.toMillis()) / 3600000.0 < old.hours)
+          && next.diff(old).affectedKeys().hasOnly(["votes"])
+          && votes.diff(old.votes).affectedKeys().hasOnly([uid])
+          && (!(uid in votes) || (choice is int && choice >= 0 && choice < old.options.size()
+            && (key != "datePoll" || old.options[choice].at > request.time.toMillis())));
+      }
+
+      function ownVote() {
+        let changes = request.resource.data.diff(resource.data).affectedKeys();
+        let key = changes.hasOnly(["datePoll"]) ? "datePoll"
+          : (changes.hasOnly(["placePoll"]) ? "placePoll" : "activityPoll");
+        return participant() && resource.data.get("pollEnd", 0) > request.time.toMillis()
+          && changes.size() == 1 && changes.hasOnly([key]) && validVote(key);
+      }
+
+      // Host ballots follow the same deadline as participant ballots.
+      // Management can start, confirm or clear a poll without editing live votes.
+      function managesPoll(key) {
+        let old = resource.data.get(key, null);
+        let next = request.resource.data.get(key, null);
+        return old == next || next == null
+          || (old == null && next.winner == null && next.votes == {}
+            && next.hours is int && next.hours > 0 && next.hours <= 9007199254740991
+            && next.startedAt == request.time)
+          || (old != null && old.winner == null && next.id == old.id
+            && next.options == old.options && next.winner is int
+            && next.winner >= 0 && next.winner < old.options.size()
+            && next.counts is list && !("votes" in next));
+      }
+
+      function managesPlan() {
+        let changes = request.resource.data.diff(resource.data).affectedKeys();
+        let polls = changes.intersection(["datePoll","placePoll","activityPoll"].toSet());
+        // Manual edits may clear multiple results. A start or confirmation
+        // changes exactly one poll along with any related plan fields.
+        let key = polls.hasOnly(["datePoll"]) ? "datePoll"
+          : (polls.hasOnly(["placePoll"]) ? "placePoll" : "activityPoll");
+        let next = request.resource.data;
+        return resource.data.hostId == request.auth.uid && next.hostId == request.auth.uid
+          && (polls.size() == 0 || (polls.size() == 1 && managesPoll(key))
+            || ((!("datePoll" in polls) || next.get("datePoll", null) == null)
+              && (!("placePoll" in polls) || next.get("placePoll", null) == null)
+              && (!("activityPoll" in polls) || next.get("activityPoll", null) == null)));
+      }
+
       allow read: if signedIn();
       allow create: if signedIn()
         && request.resource.data.hostId == request.auth.uid;
-      allow update: if signedIn(); // likes, forks, joins
+      allow update: if signedIn() && (
+        managesPlan()
+        || (onlyChanges(["forks"]) && request.resource.data.forks == resource.data.get("forks", 0) + 1)
+        || ownRsvp() || ownVote());
       allow delete: if request.auth.uid == resource.data.hostId;
     }
 

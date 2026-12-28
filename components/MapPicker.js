@@ -10,12 +10,12 @@ import {
   View,
   Text,
   StyleSheet,
-  ActivityIndicator,
   TouchableOpacity,
   Platform,
 } from "react-native";
 import { LocateFixed, Maximize2, Minimize2 } from "lucide-react-native";
 import { WebView } from "react-native-webview";
+import AppLoader from "./ui/AppLoader";
 import * as Location from "expo-location";
 import { C, Typography, Spacing, BorderRadius } from "../constants/theme";
 
@@ -476,7 +476,7 @@ export default function MapPicker({
         }}
         renderLoading={() => (
           <View style={styles.loading}>
-            <ActivityIndicator color={C.primary} />
+            <AppLoader size="large" label="Loading map…" />
           </View>
         )}
       />

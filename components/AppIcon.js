@@ -13,6 +13,7 @@ import {
   Globe2,
   Info,
   Lock,
+  LogOut,
   Mail,
   MailOpen,
   Map,
@@ -45,6 +46,7 @@ const ICONS = {
   globe: Globe2,
   info: Info,
   lock: Lock,
+  logout: LogOut,
   mail: Mail,
   mailOpen: MailOpen,
   map: Map,
@@ -69,11 +71,6 @@ export default function AppIcon({
 }) {
   const Icon = ICONS[name] ?? CircleHelp;
   return (
-    <Icon
-      color={color}
-      size={size}
-      strokeWidth={strokeWidth}
-      {...props}
-    />
+    <Icon color={color} size={size} strokeWidth={strokeWidth} {...props} />
   );
 }

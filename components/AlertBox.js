@@ -1,29 +1,34 @@
-// components/AlertBox.js
-import { useEffect, useRef } from "react";
+import { useRef, useState } from "react";
 import {
   Modal,
+  KeyboardAvoidingView,
   View,
   Text,
-  TouchableOpacity,
+  ScrollView,
+  Pressable,
   StyleSheet,
-  Animated,
+  useWindowDimensions,
 } from "react-native";
-import { C, Typography, Spacing, BorderRadius } from "../constants/theme";
-import AppIcon from "./AppIcon";
+import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  C,
+  Typography,
+  Families,
+  Brutalist,
+  Spacing,
+  BorderRadius,
+} from "../constants/theme";
+import { usePauseToasts } from "../context/ToastContext";
+import AppButton from "./ui/AppButton";
+import FeedbackBadge from "./ui/FeedbackBadge";
 
-// ─── Config ───────────────────────────────────────────────────────────────────
-const TYPE_CONFIG = {
-  success: { icon: "circleCheck", color: C.success, bg: "#F0FAF1" },
-  error: { icon: "circleX", color: C.danger, bg: "#FDF2F2" },
-  warning: { icon: "alertTriangle", color: C.warning, bg: "#FFFBF0" },
-  info: { icon: "info", color: C.primary, bg: "#F2F6F0" },
-  confirm: { icon: "circleHelp", color: C.accent, bg: "#FDF5F4", size: 24 },
-};
-
-// ─── Component ────────────────────────────────────────────────────────────────
-export default function AlertBox({
-  visible = false,
-  type = "info", // "success" | "error" | "warning" | "info" | "confirm"
+// Keep the controlled AlertBox API for screens that already own visibility.
+export default function AlertBox({ visible = false, ...props }) {
+  usePauseToasts(visible);
+  return visible ? <Dialog {...props} /> : null;
+}
+function Dialog({
+  type = "info",
   title,
   message,
   confirmText = "OK",
@@ -31,198 +36,136 @@ export default function AlertBox({
   onConfirm,
   onCancel,
   showCancel = false,
+  destructive = false,
+  loadingLabel = "Working…",
+  failureMessage = "That didn't work. Please try again.",
 }) {
-  const scale = useRef(new Animated.Value(0.9)).current;
-  const opacity = useRef(new Animated.Value(0)).current;
-
-  useEffect(() => {
-    if (visible) {
-      Animated.parallel([
-        Animated.spring(scale, {
-          toValue: 1,
-          useNativeDriver: true,
-          tension: 65,
-          friction: 9,
-        }),
-        Animated.timing(opacity, {
-          toValue: 1,
-          duration: 180,
-          useNativeDriver: true,
-        }),
-      ]).start();
-    } else {
-      Animated.parallel([
-        Animated.timing(scale, {
-          toValue: 0.9,
-          duration: 140,
-          useNativeDriver: true,
-        }),
-        Animated.timing(opacity, {
-          toValue: 0,
-          duration: 140,
-          useNativeDriver: true,
-        }),
-      ]).start();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const locked = useRef(false);
+  const { width, fontScale } = useWindowDimensions();
+  const stack =
+    width < 370 ||
+    fontScale > 1.15 ||
+    confirmText.length + cancelText.length > 22;
+  function cancel() {
+    if (locked.current) return;
+    locked.current = true;
+    onCancel?.();
+  }
+  async function confirm() {
+    if (locked.current) return;
+    locked.current = true;
+    setBusy(true);
+    setFailed(false);
+    try {
+      await onConfirm?.();
+    } catch {
+      locked.current = false;
+      setBusy(false);
+      setFailed(true);
     }
-  }, [visible]);
-
-  const config = TYPE_CONFIG[type] || TYPE_CONFIG.info;
-
+  }
   return (
     <Modal
+      visible
       transparent
-      visible={visible}
-      animationType="none"
+      animationType="fade"
       statusBarTranslucent
+      onRequestClose={cancel}
     >
-      {/* Backdrop */}
-      <Animated.View style={[styles.backdrop, { opacity }]}>
-        <TouchableOpacity
+      <KeyboardAvoidingView style={s.overlay} behavior="padding">
+        <Pressable
+          accessible={false}
           style={StyleSheet.absoluteFill}
-          activeOpacity={1}
-          onPress={showCancel ? onCancel : undefined}
+          onPress={cancel}
         />
-
-        {/* Card */}
-        <Animated.View
-          style={[styles.card, { transform: [{ scale }], opacity }]}
-        >
-          {/* Icon badge */}
-          <View style={[styles.iconBadge, { backgroundColor: config.bg }]}>
-            <AppIcon
-              name={config.icon}
-              size={config.size ?? 24}
-              color={config.color}
-            />
-          </View>
-
-          {/* Content */}
-          {title && <Text style={styles.title}>{title}</Text>}
-          {message && <Text style={styles.message}>{message}</Text>}
-
-          {/* Divider */}
-          <View style={styles.divider} />
-
-          {/* Buttons */}
-          <View style={[styles.btnRow, showCancel && styles.btnRowDouble]}>
-            {showCancel && (
-              <TouchableOpacity
-                style={styles.btnCancel}
-                onPress={onCancel}
-                activeOpacity={0.75}
-              >
-                <Text style={styles.btnCancelText}>{cancelText}</Text>
-              </TouchableOpacity>
-            )}
-            <TouchableOpacity
-              style={[
-                styles.btnConfirm,
-                { backgroundColor: config.color },
-                showCancel && styles.btnConfirmHalf,
-              ]}
-              onPress={onConfirm}
-              activeOpacity={0.8}
+        <SafeAreaView style={s.frame} pointerEvents="box-none">
+          <View style={s.card} accessibilityViewIsModal>
+            <ScrollView
+              style={s.scroll}
+              contentContainerStyle={s.content}
+              keyboardShouldPersistTaps="handled"
             >
-              <Text style={styles.btnConfirmText}>{confirmText}</Text>
-            </TouchableOpacity>
+              <FeedbackBadge
+                type={destructive && type === "confirm" ? "destructive" : type}
+              />
+              <Text style={s.title} accessibilityRole="header">
+                {title}
+              </Text>
+              {!!message && <Text style={s.message}>{message}</Text>}
+              {failed && (
+                <Text accessibilityRole="alert" style={s.failure}>
+                  {failureMessage}
+                </Text>
+              )}
+              <View style={[s.actions, showCancel && !stack && s.row]}>
+                {showCancel && (
+                  <AppButton
+                    style={!stack && s.half}
+                    label={cancelText}
+                    variant="secondary"
+                    onPress={cancel}
+                    disabled={busy}
+                  />
+                )}
+                <AppButton
+                  style={showCancel && !stack && s.half}
+                  variant={destructive ? "danger" : "primary"}
+                  label={confirmText}
+                  onPress={confirm}
+                  loading={busy}
+                  loadingLabel={loadingLabel}
+                />
+              </View>
+            </ScrollView>
           </View>
-        </Animated.View>
-      </Animated.View>
+        </SafeAreaView>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
-
-// ─── Styles ───────────────────────────────────────────────────────────────────
-const styles = StyleSheet.create({
-  backdrop: {
+const s = StyleSheet.create({
+  overlay: { flex: 1, backgroundColor: C.overlay },
+  frame: {
     flex: 1,
-    backgroundColor: C.overlay,
-    justifyContent: "center",
+    padding: Spacing.xl,
     alignItems: "center",
-    paddingHorizontal: Spacing.xxl,
+    justifyContent: "center",
   },
-
   card: {
     width: "100%",
-    maxWidth: 360,
-    backgroundColor: C.surface,
-    borderRadius: 20,
-    paddingTop: Spacing.xxl,
-    paddingHorizontal: Spacing.xxl,
-    paddingBottom: Spacing.lg,
-    alignItems: "center",
-    shadowColor: C.surface,
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.12,
-    shadowRadius: 24,
-    elevation: 8,
+    maxWidth: 420,
+    maxHeight: "100%",
+    backgroundColor: C.surfaceWarm,
+    borderRadius: BorderRadius.xl,
+    borderColor: Brutalist.borderColor,
+    borderWidth: Brutalist.borderWidth,
+    ...Brutalist.cardShadow,
   },
-
-  iconBadge: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    justifyContent: "center",
-    alignItems: "center",
-    marginBottom: Spacing.lg,
-  },
+  scroll: { flexGrow: 0 },
+  content: { alignItems: "center", padding: Spacing.xl, gap: Spacing.lg },
   title: {
-    fontSize: Typography.xxl,
-    fontWeight: Typography.bold,
-    color: C.text,
+    fontFamily: Families.display,
+    fontSize: Typography.huge,
     textAlign: "center",
-    marginBottom: Spacing.sm,
+    color: C.ink,
   },
   message: {
-    fontSize: Typography.md,
-    color: C.muted,
+    fontFamily: Families.medium,
+    fontSize: Typography.lg,
     textAlign: "center",
-    lineHeight: 21,
-    marginBottom: Spacing.lg,
+    color: C.ink,
   },
-
-  divider: {
-    width: "100%",
-    height: 1,
-    backgroundColor: C.border,
-    marginBottom: Spacing.lg,
-  },
-
-  btnRow: {
-    width: "100%",
-  },
-  btnRowDouble: {
-    flexDirection: "row",
-    gap: Spacing.sm,
-  },
-
-  btnConfirm: {
-    flex: 1,
-    paddingVertical: 13,
-    borderRadius: BorderRadius.lg,
-    alignItems: "center",
-  },
-  btnConfirmHalf: {
-    flex: 1,
-  },
-  btnConfirmText: {
-    color: C.surface,
+  failure: {
+    fontFamily: Families.bold,
     fontSize: Typography.md,
-    fontWeight: Typography.bold,
+    color: C.ink,
+    backgroundColor: C.warning,
+    padding: Spacing.sm,
+    borderRadius: BorderRadius.md,
   },
-
-  btnCancel: {
-    flex: 1,
-    paddingVertical: 13,
-    borderRadius: BorderRadius.lg,
-    alignItems: "center",
-    backgroundColor: C.bg,
-    borderWidth: 1,
-    borderColor: C.border,
-  },
-  btnCancelText: {
-    color: C.text,
-    fontSize: Typography.md,
-    fontWeight: Typography.semibold,
-  },
+  actions: { width: "100%", gap: Spacing.md, paddingTop: Spacing.sm },
+  row: { flexDirection: "row" },
+  half: { flex: 1 },
 });

@@ -23,6 +23,7 @@ export const C = {
   success: "#6DD47E",
   warning: "#FFCE67",
   danger: "#E57373",
+  errorText: "#A83122",
 };
 
 export const VIBES = [

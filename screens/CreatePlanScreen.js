@@ -1,9 +1,8 @@
 // screens/CreatePlanScreen.js
 import { useCallback, useState, useRef, useEffect } from "react";
 import {
-  ActivityIndicator,
   KeyboardAvoidingView,
-  Alert,
+  Keyboard,
   Platform,
   ScrollView,
   StyleSheet,
@@ -14,9 +13,20 @@ import {
   StatusBar,
 } from "react-native";
 import { usePreventRemove } from "@react-navigation/native";
-import { savePlan, linkOK } from "../firebase/plans";
+import { makePlan, savePlan } from "../firebase/plans";
+import { planErrors } from "../utils/formValidation";
+import useFormScroll from "../components/useFormScroll";
+import { pollEdits } from "../utils/polls";
 import { usePlans } from "../context/PlansContext";
 import { useToast } from "../context/ToastContext";
+import { useDialog } from "../context/DialogContext";
+import { planErrorDialog } from "../utils/feedback";
+import {
+  destructiveAction,
+  planSaveWarning,
+  discardChanges,
+  hasStopDetails,
+} from "../utils/confirmations";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { VibeIcon } from "../components/VibeTag";
 import {
@@ -27,12 +37,20 @@ import {
   Check,
 } from "lucide-react-native";
 import { db } from "../firebase/config";
+import AppButton from "../components/ui/AppButton";
 import { useAuth } from "../context/AuthContext";
-import { C, VIBE_COLORS, VIBES, Families, Brutalist } from "../constants/theme";
+import {
+  C,
+  VIBE_COLORS,
+  VIBES,
+  Families,
+  Brutalist,
+  Spacing,
+} from "../constants/theme";
 import DatePickerInput from "../components/DatePickerInput";
 import QuickPlan from "../components/QuickPlan";
 import SpotPicker from "../components/SpotPicker";
-import FormField from "../components/FormField";
+import FormField, { FieldError } from "../components/FormField";
 import AppIcon from "../components/AppIcon";
 import DateTimePickerModal from "react-native-modal-datetime-picker";
 
@@ -78,18 +96,22 @@ const makeStop = () => ({
 
 export default function CreatePlanScreen({ navigation, route }) {
   const { profile, user } = useAuth();
-  const { friends } = usePlans();
+  const { friends, hosted } = usePlans();
   const { showToast } = useToast();
+  const { showDialog } = useDialog();
   const insets = useSafeAreaInsets();
   const { edit, copy, invite } = route.params ?? {};
   const initial = edit || copy || {};
   const [quickApplied, setQuickApplied] = useState(false);
-  const [quickTyping, setQuickTyping] = useState(false);
-  const formScroll = useRef(null);
-  const showQuickInput = () => {
-    formScroll.current?.scrollTo({ y: 0, animated: false });
-  };
+  const [quickText, setQuickText] = useState("");
+  const unapplied = !quickApplied && !!quickText.trim();
   const [step, setStep] = useState(1);
+  const { scrollProps, onFieldFocus, reveal, typing } = useFormScroll({
+    alignTop: step === 1,
+  });
+  const detailRefs = useRef({});
+  const [showRequired, setShowRequired] = useState(false);
+  const [focusError, setFocusError] = useState(null);
   const [saving, setSaving] = useState(false);
   const [visibility, setVisibility] = useState(
     edit?.draftAudience ||
@@ -147,10 +169,22 @@ export default function CreatePlanScreen({ navigation, route }) {
     [],
   );
 
-  const removeStop = useCallback(
-    (id) => setItinerary((prev) => prev.filter((item) => item.id !== id)),
-    [],
-  );
+  function removeStop(stop) {
+    const remove = () =>
+      setItinerary((prev) => prev.filter((item) => item.id !== stop.id));
+    if (!hasStopDetails(stop)) return remove();
+    showDialog(
+      destructiveAction({
+        title: "Delete this stop?",
+        message:
+          "This removes “" +
+          (stop.activity?.trim() || stop.location?.trim() || stop.time) +
+          "” from the itinerary.",
+        confirmText: "Delete stop",
+        onConfirm: remove,
+      }),
+    );
+  }
 
   const addStop = useCallback(
     () => setItinerary((prev) => [...prev, makeStop()]),
@@ -183,7 +217,7 @@ export default function CreatePlanScreen({ navigation, route }) {
     locationCoord,
     budget,
     capacity,
-    itinerary,
+    itinerary.filter(hasStopDetails),
     selectedVibes,
   ]);
   const original = useRef(snapshot);
@@ -215,75 +249,125 @@ export default function CreatePlanScreen({ navigation, route }) {
       location ||
       link ||
       budget ||
-      itinerary.length ||
+      itinerary.some(hasStopDetails) ||
       selectedVibes.length ||
       online
     ) {
-      Alert.alert(
-        "Replace plan details?",
-        "This replaces your activity, date, place, budget, stops and vibes. Existing guests stay selected.",
-        [
-          { text: "Cancel", style: "cancel" },
-          { text: "Replace", onPress: fill },
-        ],
+      showDialog(
+        destructiveAction({
+          title: "Replace plan details?",
+          message:
+            "Quick Plan replaces your activity, date, place, room link, budget, stops and vibes. Existing guests stay selected.",
+          confirmText: "Replace",
+          onConfirm: fill,
+        }),
       );
     } else fill();
   }
   const [completed, setCompleted] = useState(null);
-  usePreventRemove(!completed && snapshot !== original.current, ({ data }) => {
-    if (saving) return;
-    Alert.alert("Discard changes?", "Your unsaved changes will be lost.", [
-      { text: "Keep editing", style: "cancel" },
-      {
-        text: "Discard",
-        style: "destructive",
-        onPress: () => navigation.dispatch(data.action),
-      },
-    ]);
-  });
+  usePreventRemove(
+    !completed && (saving || unapplied || snapshot !== original.current),
+    ({ data }) => {
+      if (saving) return;
+      showDialog(
+        discardChanges(
+          "Discard changes?",
+          unapplied
+            ? "Your Quick Plan text and any unsaved details will be lost."
+            : "Your unsaved plan changes will be lost.",
+          () => navigation.dispatch(data.action),
+        ),
+      );
+    },
+  );
   const hasStops = itinerary.some((x) => x.activity.trim());
-  const validDetails =
-    title.trim() && date && place.trim() && (!online || linkOK(link.trim()));
+  const details = { title, date, place, online, link, budget, capacity };
   const canNext =
-    step === 2
-      ? !!validDetails
-      : step !== 3 ||
-        itinerary.every(
-          (x) => x.activity.trim() || (!x.time && !x.location.trim()),
-        );
+    step !== 3 ||
+    itinerary.every(
+      (x) => x.activity.trim() || (!x.time && !x.location.trim()),
+    );
+  function checkDetails(draft) {
+    const first = Object.keys(planErrors(details, draft))[0];
+    if (!first) return true;
+    if (!draft) setShowRequired(true);
+    setStep(2);
+    setFocusError(first);
+    return false;
+  }
+  useEffect(() => {
+    if (!focusError || step !== 2) return;
+    const target = detailRefs.current[focusError];
+    if (focusError === "date") Keyboard.dismiss();
+    else target?.focus();
+    reveal(target);
+    setFocusError(null);
+  }, [step, focusError, reveal]);
+  function moveTo(next) {
+    Keyboard.dismiss();
+    setStep(next);
+  }
   const source = copy
     ? { planId: copy.id, hostUsername: copy.hostUsername }
     : edit?.forkedFrom;
-  async function submit(draft = false) {
+  async function submit(draft = false, confirmed = false) {
     if (saving || completed) return;
-    if (
-      capacity &&
-      (!Number.isInteger(Number(capacity)) || Number(capacity) < 1)
-    )
-      return Alert.alert("Use a whole number for the group size.");
-    if (budget && !/^\d+(\.\d{1,2})?$/.test(budget))
-      return Alert.alert("Check the budget in RM.");
-    setSaving(true);
+    if (!checkDetails(draft)) return;
+    Keyboard.dismiss();
+    const values = {
+      title,
+      date,
+      location: place,
+      locationCoord,
+      visibility,
+      link,
+      mode: online ? "online" : "inPerson",
+      itinerary,
+      vibes: selectedVibes,
+      invited,
+      budget,
+      capacity: Number(capacity),
+    };
     try {
-      const id = await savePlan(
-        db,
-        profile,
-        {
-          title,
-          date,
-          location: place,
-          locationCoord,
-          visibility,
-          link,
-          mode: online ? "online" : "inPerson",
-          itinerary,
-          vibes: selectedVibes,
-          invited,
-          budget,
-          capacity: Number(capacity),
-        },
-        { editId: edit?.id, source, draft },
-      );
+      if (!confirmed) {
+        // Preview the same result removals as the transaction, without writing.
+        const pollChanges = edit?.date
+          ? pollEdits(
+              hosted.find((plan) => plan.id === edit.id) ?? edit,
+              makePlan(values),
+              edit,
+            )
+          : {};
+        const message = planSaveWarning({ unapplied, itinerary, pollChanges });
+        if (message) {
+          showDialog(
+            destructiveAction({
+              title: edit?.date
+                ? "Clear poll results?"
+                : draft
+                  ? "Save this draft?"
+                  : "Post without Quick Plan?",
+              message,
+              cancelText: "Keep editing",
+              confirmText: draft
+                ? "Save draft"
+                : edit?.date
+                  ? "Save changes"
+                  : "Post plan",
+              loadingLabel: "Saving…",
+              onConfirm: () => submit(draft, true),
+            }),
+          );
+          return;
+        }
+      }
+      setSaving(true);
+      const id = await savePlan(db, profile, values, {
+        editId: edit?.id,
+        originalPlan: edit,
+        source,
+        draft,
+      });
       showToast(
         draft
           ? "Draft saved"
@@ -294,9 +378,12 @@ export default function CreatePlanScreen({ navigation, route }) {
       );
       setCompleted(id);
     } catch (err) {
-      Alert.alert(
-        "Couldn't save plan",
-        err.code ? "Check your connection and try again." : err.message,
+      showDialog(
+        planErrorDialog(
+          draft ? "Couldn’t save your draft" : "Couldn’t save the plan",
+          err,
+          () => submit(draft, confirmed),
+        ),
       );
     } finally {
       setSaving(false);
@@ -312,18 +399,11 @@ export default function CreatePlanScreen({ navigation, route }) {
   // ── Render ────────────────────────────────────────────────────────────────
 
   return (
-    // Android already resizes the window when the keyboard opens.
-    <KeyboardAvoidingView
-      style={styles.root}
-      enabled={Platform.OS === "ios"}
-      behavior="padding"
-    >
+    <KeyboardAvoidingView style={styles.root} behavior="padding">
       {/* Nav */}
       <View style={[styles.navBar, { paddingTop: insets.top + 12 }]}>
         <TouchableOpacity
-          onPress={() =>
-            step > 1 ? setStep((s) => s - 1) : navigation.goBack()
-          }
+          onPress={() => (step > 1 ? moveTo(step - 1) : navigation.goBack())}
           hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
         >
           <Text style={styles.back}>{step > 1 ? "← Back" : "Cancel"}</Text>
@@ -348,25 +428,23 @@ export default function CreatePlanScreen({ navigation, route }) {
 
       <ScrollView
         key={step}
-        ref={formScroll}
+        {...scrollProps}
         style={{ flex: 1 }}
-        onKeyboardDidShow={() => {
-          if (step === 1 && !edit && !copy && !quickApplied) {
-            setQuickTyping(true);
-            showQuickInput();
-          }
-        }}
-        onKeyboardDidHide={() => setQuickTyping(false)}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          step === 2 && typing && styles.detailInputSpace,
+        ]}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
       >
         {step === 1 && !edit && !copy && !quickApplied && (
           <QuickPlan
+            text={quickText}
+            setText={setQuickText}
             uid={user.uid}
             friends={guests}
             onApply={applyQuick}
-            onInputFocus={showQuickInput}
+            onInputFocus={onFieldFocus}
+            typing={typing}
           />
         )}
         <Text style={styles.stepTitle}>{STEPS[step - 1]}</Text>
@@ -411,8 +489,17 @@ export default function CreatePlanScreen({ navigation, route }) {
             {invited.some((id) => !guests.some((p) => p.uid === id)) && (
               <TouchableOpacity
                 onPress={() =>
-                  setInvited((ids) =>
-                    ids.filter((id) => guests.some((p) => p.uid === id)),
+                  showDialog(
+                    destructiveAction({
+                      title: "Remove invitations?",
+                      message:
+                        "People outside your friend list will be removed from this plan’s invitation list.",
+                      confirmText: "Remove",
+                      onConfirm: () =>
+                        setInvited((ids) =>
+                          ids.filter((id) => guests.some((p) => p.uid === id)),
+                        ),
+                    }),
                   )
                 }
               >
@@ -426,6 +513,10 @@ export default function CreatePlanScreen({ navigation, route }) {
 
         {step === 2 && (
           <StepDetails
+            fields={detailRefs.current}
+            onFieldFocus={onFieldFocus}
+            errors={planErrors(details)}
+            showRequired={showRequired}
             online={online}
             setOnline={setOnline}
             platform={platform}
@@ -453,6 +544,7 @@ export default function CreatePlanScreen({ navigation, route }) {
 
         {step === 3 && (
           <StepItinerary
+            onFieldFocus={onFieldFocus}
             itinerary={itinerary}
             onUpdate={updateStop}
             onRemove={removeStop}
@@ -480,6 +572,12 @@ export default function CreatePlanScreen({ navigation, route }) {
                   : "Just hanging out"}{" "}
                 · {invited.length} invited
               </Text>
+              {!edit?.date && (
+                <Text style={styles.vibeHint}>
+                  Still deciding? After posting, open Group polls to vote on the
+                  time, {online ? "platform" : "place"} or activity.
+                </Text>
+              )}
             </View>
             <StepVibes selectedVibes={selectedVibes} onToggle={toggleVibe} />
           </View>
@@ -487,12 +585,13 @@ export default function CreatePlanScreen({ navigation, route }) {
       </ScrollView>
 
       {/* Footer CTA */}
-      {!(step === 1 && quickTyping && !quickApplied) && (
+      {!(step === 1 && typing && !quickApplied) && (
         <View
           style={[
             styles.footer,
             {
-              paddingBottom: Math.max(12, insets.bottom),
+              paddingTop: typing ? 6 : 20,
+              paddingBottom: typing ? 6 : Math.max(12, insets.bottom),
               flexDirection: "row",
               alignItems: "center",
               gap: 12,
@@ -509,33 +608,22 @@ export default function CreatePlanScreen({ navigation, route }) {
             </TouchableOpacity>
           )}
           {step < STEPS.length ? (
-            <TouchableOpacity
-              style={[styles.nextBtn, !canNext && styles.nextBtnDisabled]}
-              onPress={() =>
-                step === 2 && date <= new Date()
-                  ? Alert.alert("Pick a future date and time")
-                  : setStep((s) => s + 1)
-              }
+            <AppButton
+              style={{ flex: 1 }}
               disabled={!canNext || saving}
-            >
-              <Text style={styles.nextBtnText}>
-                {step === 3 && !hasStops ? "Skip itinerary →" : "Continue"}
-              </Text>
-            </TouchableOpacity>
+              label={step === 3 && !hasStops ? "Skip itinerary →" : "Continue"}
+              onPress={() => {
+                if (step !== 2 || checkDetails(false)) moveTo(step + 1);
+              }}
+            />
           ) : (
-            <TouchableOpacity
-              style={[styles.nextBtn, saving && styles.nextBtnDisabled]}
+            <AppButton
+              style={{ flex: 1 }}
               onPress={() => submit(false)}
-              disabled={saving}
-            >
-              {saving ? (
-                <ActivityIndicator color={C.surface} />
-              ) : (
-                <Text style={styles.nextBtnText}>
-                  {edit?.date ? "Save changes" : "Post plan"}
-                </Text>
-              )}
-            </TouchableOpacity>
+              loading={saving}
+              loadingLabel="Saving…"
+              label={edit?.date ? "Save changes" : "Post plan"}
+            />
           )}
         </View>
       )}
@@ -596,6 +684,10 @@ function StepVisibility({ visibility, onSelect }) {
 }
 
 function StepDetails({
+  fields,
+  onFieldFocus,
+  errors,
+  showRequired,
   online,
   setOnline,
   platform,
@@ -615,10 +707,38 @@ function StepDetails({
   manualPin,
   onChange,
 }) {
+  const { showDialog } = useDialog();
+  function switchPlatform(app) {
+    if (platform === app) return;
+    function change() {
+      setLink("");
+      setPlatform(app);
+    }
+    if (!link.trim()) return change();
+    showDialog(
+      destructiveAction({
+        title: "Switch to " + app + "?",
+        message: "Switching platforms clears your current room link.",
+        confirmText: "Switch",
+        onConfirm: change,
+      }),
+    );
+  }
   return (
     <View style={styles.form}>
-      <FormField label="Plan name" labelStyle={styles.fieldLabel}>
+      <FormField
+        label="Plan name"
+        required
+        error={showRequired && errors.title}
+        labelStyle={styles.fieldLabel}
+      >
         <TextInput
+          ref={(input) => {
+            fields.title = input;
+          }}
+          accessibilityLabel="Plan name"
+          onFocus={onFieldFocus}
+          returnKeyType="done"
           style={styles.input}
           placeholder="e.g. Genting day trip"
           placeholderTextColor={C.muted}
@@ -627,15 +747,24 @@ function StepDetails({
         />
       </FormField>
 
-      <DatePickerInput
-        label="Date"
-        value={date}
-        onChange={onDateChange}
-        mode="datetime"
-        required
-        minimumDate={new Date()}
-        placeholder="Pick a date and time"
-      />
+      <View
+        collapsable={false}
+        ref={(view) => {
+          fields.date = view;
+        }}
+        style={{ gap: 6 }}
+      >
+        <DatePickerInput
+          label="Date"
+          value={date}
+          onChange={onDateChange}
+          mode="datetime"
+          required
+          minimumDate={new Date()}
+          placeholder="Pick a date and time"
+        />
+        <FieldError message={(showRequired || !!date) && errors.date} />
+      </View>
 
       <View style={styles.vibeGrid}>
         {["Today", "Tomorrow", "Weekend"].map((label, i) => (
@@ -686,22 +815,34 @@ function StepDetails({
               <TouchableOpacity
                 key={app}
                 style={[styles.choice, platform === app && styles.chosen]}
-                onPress={() => {
-                  if (platform !== app) setLink("");
-                  setPlatform(app);
-                }}
+                onPress={() => switchPlatform(app)}
               >
                 <Text style={styles.fieldLabel}>{app}</Text>
               </TouchableOpacity>
             ))}
           </View>
           <TextInput
+            ref={(input) => {
+              fields.place = input;
+            }}
+            accessibilityLabel="Platform or channel"
+            onFocus={onFieldFocus}
+            returnKeyType="next"
+            submitBehavior="submit"
+            onSubmitEditing={() => fields.link?.focus()}
             style={styles.input}
             placeholder="Platform or channel"
             value={platform}
             onChangeText={setPlatform}
           />
+          <FieldError message={showRequired && errors.place} />
           <TextInput
+            ref={(input) => {
+              fields.link = input;
+            }}
+            accessibilityLabel="Room link (optional)"
+            onFocus={onFieldFocus}
+            returnKeyType="done"
             style={styles.input}
             autoCapitalize="none"
             autoCorrect={false}
@@ -710,14 +851,22 @@ function StepDetails({
             value={link}
             onChangeText={setLink}
           />
-          <Text style={styles.vibeHint}>
-            {linkOK(link.trim())
-              ? "Only add a link you're comfortable sharing. Leave private invites out."
-              : "Use an https:// link."}
-          </Text>
+          {errors.link ? (
+            <FieldError message={errors.link} />
+          ) : (
+            <Text style={styles.vibeHint}>
+              Only add a link you're comfortable sharing. Leave private invites
+              out.
+            </Text>
+          )}
         </View>
       ) : (
         <SpotPicker
+          inputRef={(input) => {
+            fields.place = input;
+          }}
+          onInputFocus={onFieldFocus}
+          error={showRequired && errors.place}
           location={location}
           coord={locationCoord}
           manualPin={manualPin}
@@ -728,9 +877,18 @@ function StepDetails({
         <FormField
           containerStyle={{ flex: 1 }}
           label="RM per person"
+          error={errors.budget}
           labelStyle={styles.fieldLabel}
         >
           <TextInput
+            ref={(input) => {
+              fields.budget = input;
+            }}
+            onFocus={onFieldFocus}
+            accessibilityLabel="Budget per person in RM"
+            returnKeyType="next"
+            submitBehavior="submit"
+            onSubmitEditing={() => fields.capacity?.focus()}
             style={styles.input}
             placeholder="Optional"
             keyboardType="decimal-pad"
@@ -741,9 +899,16 @@ function StepDetails({
         <FormField
           containerStyle={{ flex: 1 }}
           label="Max including you"
+          error={errors.capacity}
           labelStyle={styles.fieldLabel}
         >
           <TextInput
+            ref={(input) => {
+              fields.capacity = input;
+            }}
+            onFocus={onFieldFocus}
+            accessibilityLabel="Maximum group size including you"
+            returnKeyType="done"
             style={styles.input}
             placeholder="No limit"
             keyboardType="number-pad"
@@ -757,6 +922,7 @@ function StepDetails({
 }
 
 function StepItinerary({
+  onFieldFocus,
   itinerary,
   onUpdate,
   onRemove,
@@ -767,6 +933,7 @@ function StepItinerary({
   date,
 }) {
   const [active, setActive] = useState(null);
+  const stopLocations = useRef(new Map());
   const current = itinerary.find((item) => item.id === active);
   const initial = new Date(date || Date.now());
   const time = current?.time?.match(/^(\d+)(?::(\d+))?\s*(AM|PM)?$/i);
@@ -818,12 +985,17 @@ function StepItinerary({
             <TouchableOpacity
               accessibilityLabel="Delete stop"
               hitSlop={8}
-              onPress={() => onRemove(item.id)}
+              onPress={() => onRemove(item)}
             >
               <AppIcon name="trash" size={19} color={C.danger} />
             </TouchableOpacity>
           </View>
           <TextInput
+            onFocus={onFieldFocus}
+            accessibilityLabel={`Stop ${i + 1} activity`}
+            returnKeyType="next"
+            submitBehavior="submit"
+            onSubmitEditing={() => stopLocations.current.get(item.id)?.focus()}
             style={styles.input}
             placeholder={online ? "e.g. Start a game" : "e.g. Grab dinner"}
             value={item.activity}
@@ -832,7 +1004,10 @@ function StepItinerary({
           <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
             <TouchableOpacity
               style={styles.choice}
-              onPress={() => setActive(item.id)}
+              onPress={() => {
+                Keyboard.dismiss();
+                setActive(item.id);
+              }}
             >
               <AppIcon name="clock" size={15} />
               <Text style={styles.fieldLabel}>{item.time || "Set time"}</Text>
@@ -844,6 +1019,13 @@ function StepItinerary({
             ) : null}
           </View>
           <TextInput
+            ref={(input) => {
+              if (input) stopLocations.current.set(item.id, input);
+              else stopLocations.current.delete(item.id);
+            }}
+            onFocus={onFieldFocus}
+            accessibilityLabel={`Stop ${i + 1} ${online ? "channel" : "place"} (optional)`}
+            returnKeyType="done"
             style={styles.input}
             placeholder={online ? "Channel (optional)" : "Place (optional)"}
             value={item.location}
@@ -859,9 +1041,7 @@ function StepItinerary({
             </TouchableOpacity>
           )}
           {!item.activity.trim() && !!(item.time || item.location.trim()) && (
-            <Text style={styles.vibeHint}>
-              Enter an activity or remove this stop.
-            </Text>
+            <FieldError message="Enter an activity or remove this stop." />
           )}
         </View>
       ))}
@@ -972,6 +1152,8 @@ const styles = StyleSheet.create({
   progressFill: { height: 4, backgroundColor: C.primary, borderRadius: 2 },
 
   content: { padding: 24, paddingBottom: 32, gap: 20 },
+  // Leave space for validation under the last pair of fields as the keyboard opens.
+  detailInputSpace: { paddingBottom: Spacing.xxxl * 2 },
   stepTitle: { fontSize: 20, fontFamily: Families.display, color: C.text },
 
   // Visibility
@@ -1084,22 +1266,9 @@ const styles = StyleSheet.create({
   vibeHint: { fontSize: 13, fontFamily: Families.regular, color: C.muted },
   vibeGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
   footer: {
-    padding: 20,
-    paddingBottom: Platform.OS === "ios" ? 36 : 20,
+    paddingHorizontal: 20,
     backgroundColor: C.surface,
     borderTopWidth: Brutalist.borderWidth,
     borderColor: Brutalist.borderColor,
   },
-  nextBtn: {
-    flex: 1,
-    backgroundColor: C.primary,
-    padding: 15,
-    borderRadius: 8,
-    borderWidth: Brutalist.borderWidth,
-    borderColor: Brutalist.borderColor,
-    ...Brutalist.btnShadow,
-    alignItems: "center",
-  },
-  nextBtnDisabled: { opacity: 0.4 },
-  nextBtnText: { color: C.surface, fontFamily: Families.bold, fontSize: 15 },
 });
