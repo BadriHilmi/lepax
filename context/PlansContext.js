@@ -13,6 +13,7 @@ import { feedStatus, feedKeys } from "../utils/loadState";
 import { chunks, planLists } from "../utils/plans";
 import { useToast } from "./ToastContext";
 import { useAuth } from "./AuthContext";
+import { ChatPreviewProvider } from "./ChatPreviewContext";
 
 const Plans = createContext(null);
 export const usePlans = () => useContext(Plans);
@@ -201,7 +202,9 @@ export function PlansProvider({ children }) {
         now,
       }}
     >
-      {children}
+      <ChatPreviewProvider key={uid} uid={uid} upcoming={lists.upcoming}>
+        {children}
+      </ChatPreviewProvider>
     </Plans.Provider>
   );
 }

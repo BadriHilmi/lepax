@@ -23,6 +23,9 @@ import { rsvp } from "../firebase/plans";
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
 import { usePlans } from "../context/PlansContext";
+import { useChatPreviews } from "../context/ChatPreviewContext";
+import { ChatPeek } from "../components/PlanChat";
+import { canChat } from "../utils/chat";
 import { useToast } from "../context/ToastContext";
 import AppButton from "../components/ui/AppButton";
 import AppSheet from "../components/ui/AppSheet";
@@ -64,7 +67,7 @@ function Options({ choices, value, onChange }) {
   );
 }
 
-function PlanCard({ plan, open, km, onVibe }) {
+function PlanCard({ plan, open, openChat, km, onVibe }) {
   const { user, profile } = useAuth();
   const { friends, now } = usePlans();
   const { showToast } = useToast();
@@ -182,6 +185,7 @@ function PlanCard({ plan, open, km, onVibe }) {
           {plan.forks} {plan.forks === 1 ? "copy" : "copies"}
         </Text>
       )}
+      {canChat(plan, user.uid) && <ChatPeek plan={plan} onPress={openChat} />}
       <View style={[s.row, s.footer]}>
         {!!known.length && (
           <View style={{ flexDirection: "row", paddingLeft: 8 }}>
@@ -240,7 +244,7 @@ function Feed({
   header,
 }) {
   const { statuses, refresh } = usePlans();
-  const status = statuses[tab];
+  const status = statuses[tab === "Unread" ? "Upcoming" : tab];
   const loading = status === "loading";
   const [refreshing, setRefreshing] = useState(false);
   useEffect(() => {
@@ -276,6 +280,12 @@ function Feed({
           km={item.km}
           onVibe={onVibe}
           open={() => navigation.navigate("PlanDetail", { planId: item.id })}
+          openChat={() =>
+            navigation.navigate("PlanDetail", {
+              planId: item.id,
+              openChat: true,
+            })
+          }
         />
       )}
       ListEmptyComponent={
@@ -346,10 +356,12 @@ function Heading({ title, navigation }) {
 
 export function MyPlansScreen({ navigation }) {
   const { lists } = usePlans();
+  const { unread } = useChatPreviews();
   const { user } = useAuth();
   const [tab, setTab] = useState("Upcoming");
   const rows = {
     Upcoming: lists.upcoming,
+    ...((unread.length || tab === "Unread") && { Unread: unread }),
     Invited: lists.invited.filter((p) => !p.maybeBy?.includes(user.uid)),
     Maybe: lists.maybe,
     Hosting: lists.upcoming.filter((p) => p.hostId === user.uid),
@@ -364,11 +376,16 @@ export function MyPlansScreen({ navigation }) {
         tab={tab}
         navigation={navigation}
         data={rows[tab]}
-        action="Create a plan"
-        onAction={() => navigation.navigate("CreatePlan")}
+        action={tab === "Unread" ? "View upcoming" : "Create a plan"}
+        onAction={() =>
+          tab === "Unread"
+            ? setTab("Upcoming")
+            : navigation.navigate("CreatePlan")
+        }
         empty={
           {
             Upcoming: "No upcoming plans",
+            Unread: "You’re caught up on upcoming chats",
             Invited: "No new invitations",
             Maybe: "No plans marked Maybe",
             Hosting: "You’re not hosting any upcoming plans",

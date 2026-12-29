@@ -24,6 +24,8 @@ import { linkOK, rsvp } from "../firebase/plans";
 import { chunks } from "../utils/plans";
 import { activityResult, topics } from "../utils/polls";
 import PlanPolls from "../components/PlanPolls";
+import PlanChat, { ChatRoom } from "../components/PlanChat";
+import { canChat, roomKey } from "../utils/chat";
 import { usePlans } from "../context/PlansContext";
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
@@ -43,9 +45,10 @@ import { useToast } from "../context/ToastContext";
 
 export default function PlanDetailScreen({ route, navigation }) {
   const { planId } = route.params;
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const { showToast } = useToast();
   const [plan, setPlan] = useState(null);
+  const [chatOpen, setChatOpen] = useState(!!route.params.openChat);
   const [status, setStatus] = useState("loading");
   const [pendingChoice, setPendingChoice] = useState(null);
   const rsvpLock = useRef(false);
@@ -319,6 +322,9 @@ export default function PlanDetailScreen({ route, navigation }) {
           <DetailRow icon="branch" label="Copies" value={plan.forks ?? 0} />
         </View>
 
+        {canChat(plan, user.uid) && (
+          <PlanChat plan={plan} onOpen={() => setChatOpen(true)} />
+        )}
         {!!plan.date && (
           <PlanPolls key={plan.id} plan={plan} uid={user.uid} now={now} />
         )}
@@ -501,6 +507,18 @@ export default function PlanDetailScreen({ route, navigation }) {
           </View>
         )}
       </ScrollView>
+
+      {/* Keep the chat outside the scroll responder. Otherwise a tap on
+          Send can be consumed by the plan page to dismiss the keyboard. */}
+      {chatOpen && canChat(plan, user.uid) && (
+        <ChatRoom
+          key={roomKey(plan) + ":" + user.uid}
+          plan={plan}
+          uid={user.uid}
+          username={profile?.username}
+          onClose={() => setChatOpen(false)}
+        />
+      )}
 
       {(isHost || upcoming) && (
         <View

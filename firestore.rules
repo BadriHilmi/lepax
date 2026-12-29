@@ -128,12 +128,74 @@ service cloud.firestore {
 
       allow read: if signedIn();
       allow create: if signedIn()
-        && request.resource.data.hostId == request.auth.uid;
-      allow update: if signedIn() && (
+        && request.resource.data.hostId == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+      allow update: if signedIn()
+        && request.resource.data.get("createdAt", null) == resource.data.get("createdAt", null) && (
         managesPlan()
         || (onlyChanges(["forks"]) && request.resource.data.forks == resource.data.get("forks", 0) + 1)
         || ownRsvp() || ownVote());
       allow delete: if request.auth.uid == resource.data.hostId;
+
+      // The parent plan is broadly readable. Chat has its own membership gate.
+      match /messages/{messageId} {
+        function member(plan) {
+          return plan.createdAt is timestamp && plan.date is string && plan.date != ""
+            && (plan.hostId == request.auth.uid || request.auth.uid in plan.get("joinedBy", []));
+        }
+
+        function visibleMessage() {
+          let plan = get(/databases/$(database)/documents/plans/$(planId)).data;
+          // A deleted plan's subcollection can outlive it. Never inherit
+          // earlier messages when a new plan is created with the same ID.
+          return member(plan) && resource.data.createdAt >= plan.createdAt;
+        }
+
+        function validReply(targetId, planCreatedAt) {
+          let target = getAfter(/databases/$(database)/documents/plans/$(planId)/messages/$(targetId)).data;
+          return target.createdAt >= planCreatedAt && target.createdAt < request.time
+            && !("deletedAt" in target);
+        }
+
+        function validMessage(plan) {
+          let data = request.resource.data;
+          return member(plan)
+            && data.keys().hasOnly(["senderId", "username", "text", "createdAt", "replyTo"])
+            && (!("replyTo" in data) || (data.replyTo is string
+              && data.replyTo.size() <= 1500 && data.replyTo.matches('[^/]+')
+              && validReply(data.replyTo, plan.createdAt)))
+            && data.senderId == request.auth.uid
+            && data.createdAt == request.time
+            && data.text is string && data.text.size() <= 500
+            && data.text.matches('(?s).*[^\\s\\p{Z}\\p{Cf}].*')
+            && data.username is string && data.username.size() > 0 && data.username.size() <= 24
+            && data.username == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.username;
+        }
+
+        function ownReaction() {
+          let uid = request.auth.uid;
+          let reactions = request.resource.data.get("reactions", {});
+          return onlyChanges(["reactions"]) && reactions is map
+            && reactions.diff(resource.data.get("reactions", {})).affectedKeys().hasOnly([uid])
+            && (!(uid in reactions) || reactions[uid] in ["like", "love", "laugh", "fire", "sad", "wow"]);
+        }
+
+        // Keep the original ID and ordering, but erase the contents for everyone.
+        function removeOwnMessage() {
+          let next = request.resource.data;
+          return resource.data.senderId == request.auth.uid
+            && onlyChanges(["text", "deletedAt", "replyTo", "reactions"])
+            && next.text == "" && next.deletedAt == request.time
+            && !("replyTo" in next) && !("reactions" in next);
+        }
+
+        allow get: if signedIn() && visibleMessage();
+        allow list: if signedIn() && request.query.limit <= 50 && visibleMessage();
+        allow create: if signedIn()
+          && validMessage(getAfter(/databases/$(database)/documents/plans/$(planId)).data);
+        allow update: if signedIn() && visibleMessage() && !("deletedAt" in resource.data)
+          && (ownReaction() || removeOwnMessage());
+      }
     }
 
     // Nudges: sender can create; recipient can read and update (mark read)

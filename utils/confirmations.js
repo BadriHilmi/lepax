@@ -37,7 +37,7 @@ export function deletePlanConfirmation(plan, onConfirm) {
     message: published
       ? "This permanently removes “" +
         plan.title +
-        "” and its polls for everyone."
+        "” and its polls for everyone. Everyone will lose access to the plan chat."
       : "This permanently removes “" +
         (plan.title || "Untitled draft") +
         "” from your drafts.",

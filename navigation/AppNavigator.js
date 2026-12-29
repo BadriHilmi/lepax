@@ -15,6 +15,7 @@ import {
   CircleUserRound,
 } from "lucide-react-native";
 import { PlansProvider } from "../context/PlansContext";
+import { useChatPreviews } from "../context/ChatPreviewContext";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import AuthScreen from "../screens/AuthScreen";
@@ -43,6 +44,7 @@ function EmptyTab() {
 
 function MainTabs({ navigation }) {
   const insets = useSafeAreaInsets();
+  const { unread } = useChatPreviews();
   return (
     <Tab.Navigator
       screenOptions={{
@@ -69,6 +71,13 @@ function MainTabs({ navigation }) {
           options={{
             tabBarLabel: label,
             tabBarIcon: ({ color }) => <Icon color={color} size={22} />,
+            ...(name === "MyPlans" &&
+              unread.length > 0 && {
+                tabBarBadge: unread.length > 99 ? "99+" : unread.length,
+                tabBarBadgeStyle: { backgroundColor: C.sun, color: C.ink },
+                tabBarAccessibilityLabel:
+                  "My plans, " + unread.length + " unread chats",
+              }),
             ...(name === "Create" && {
               tabBarButton: () => (
                 <Pressable

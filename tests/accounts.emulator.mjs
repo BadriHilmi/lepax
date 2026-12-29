@@ -34,6 +34,7 @@ import {
 
 import { savePlan, rsvp, sendNudges, updatePoll } from "../firebase/plans.js";
 import { planLists } from "../utils/plans.js";
+import { checkPlanChat } from "./chat.emulator.mjs";
 
 const suffix = Date.now();
 const clients = [];
@@ -116,6 +117,7 @@ try {
   await savePlan(a.db, profile, values, { editId: planId });
   assert.equal((await getInvites()).invited[0].id, planId);
   const outsider = await account("guest");
+  await checkPlanChat(a, b, outsider, profile, values);
   const guestRef = doc(b.db, "plans", planId);
   const alienRef = doc(outsider.db, "plans", planId);
   const denied = (promise) =>
@@ -177,6 +179,7 @@ try {
   const ended = doc(a.db, "plans", endedId);
   await setDoc(ended, {
     ...(await getDoc(planRef)).data(),
+    createdAt: serverTimestamp(),
     placePoll: {
       id: "still-running",
       hours: 6,

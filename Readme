@@ -83,6 +83,10 @@ Lepax fixes the coordination gap between *wanting to hang out* and *actually han
 - See which friends have no plans today
 - Send a quick "jom mamak?" nudge or broadcast to everyone at once
 
+**Plan chat**
+- Open a published plan as the host or mark yourself Going. Tap Plan chat above Group polls.
+- Share short text updates with everyone going. Anyone who joins later can read the latest 50 messages, including on public plans.
+
 **Profiles**
 - Avatar upload via Cloudinary
 - Stats: plans hosted, forks received, friend count
@@ -94,7 +98,7 @@ Lepax fixes the coordination gap between *wanting to hang out* and *actually han
 
 | Skipped | Why |
 |---|---|
-| In-app chat | Use WhatsApp or Telegram — no point competing |
+| Direct messages and standalone groups | Conversations stay with the plan they belong to |
 | Payments | Touch n Go and DuitNow exist |
 | Reviews / ratings | Too transactional, kills the vibe |
 | Algorithmic feed | Chronological is honest |
@@ -141,6 +145,7 @@ lepax/
 |---|---|---|
 | `users` | `{uid}` | username, email, bio, avatarUrl, friends[], plansHosted, forksReceived |
 | `plans` | auto | title, date, location, visibility, vibes[], itinerary[], hostId, hostUsername, joinedBy[], forks, createdAt |
+| `plans/{planId}/messages` | auto | senderId, username, text, createdAt, optional replyTo, reactions, deletedAt |
 | `nudges` | auto | fromUid, fromUsername, toUid, message, read, createdAt |
 
 ---
@@ -251,6 +256,34 @@ Choose 1 hour (default) or select Custom and enter a positive whole number of ho
 Invited, Going and Maybe guests can vote, as can the host. Tap another choice to switch or tap your selection again to withdraw. The host confirms a leader or breaks a tie before the plan starts. Expired dates cannot win. Confirming a date or place updates the plan. Check the itinerary separately after changing the start time. Switching online platforms clears the previous room link. A confirmed activity appears on cards and in shared details.
 
 Votes are linked to user IDs on the plan document. All signed-in users can read plan documents under the current rules. Use non-sensitive examples. The checked-in Firestore rules restrict guests to their own ballots and RSVPs, and allow the copy counter to increase. Hosts control the plan. Review and deploy these rules before relying on those restrictions outside the emulator. The local integration suite below tests simultaneous voting and denied writes with three demo accounts.
+
+## Plan chat rollout
+
+Review and publish the repository's **firestore.rules** before testing against your Firebase project. Use the file named in firebase.json. No new composite index, package or environment variable is needed. Existing plan creation uses a server timestamp. The rules now require that timestamp and keep it fixed so a reused plan ID cannot expose an earlier conversation. Older plans missing a Firestore creation timestamp have no chat entry.
+
+Chat is text only, with a 500-character limit. The app listens to the latest 50 messages while the room is open. The limit controls the display, not retention. Messages remain in Firestore. Cancelling a plan blocks access to its messages but leaves the subcollection in storage. Plan a trusted cleanup process before a wider rollout.
+
+Only the host and current Going members can read or post. Invitations and Maybe status alone do not give access. Public plans allow new members to join, so avoid sensitive details. Hosts are identified by user ID. Chat does not send push notifications, create direct messages or copy conversations when a plan is forked.
+
+For local testing, the account integration suite below checks real-time delivery, membership changes, sender identity, message validation and plan ID reuse against the demo emulators. For device checks, see [Mobile QA](tests/mobile-qa.md).
+
+### Unread chats and previews
+
+The My plans badge counts upcoming plans with an unread chat. Select **Unread** to find those plans. On Home or My plans, tap a message preview to open its chat directly. Opening the plan by itself keeps the badge. Your own messages never trigger a badge. Past plans show previews when viewed and stay out of the tab count.
+
+While the app is active, each upcoming chat you belong to has one shared listener limited to its latest message. Past plans use that listener only on a focused screen displaying them. These extra queries can add Firestore reads. The chat itself still loads up to 50 messages. The existing Phase 8A rules cover both queries.
+
+When the latest message is visible in the active chat, the app saves its timestamp and document ID locally under the signed-in account and plan creation time. No message text is written to the read marker. Status is independent on each device and clearing app data resets it.
+
+### Reactions, replies and deletion
+
+Publish the Phase 8C **firestore.rules** before testing these actions. The earlier rules still permit plain messages and previews but reject these new writes. No new indexes are needed.
+
+Tap a message to choose a reaction or reply. Each member can leave one reaction per message, change it or select it again to remove it. Reactions are associated with account IDs and visible to chat members. They do not change the message timestamp or trigger unread badges.
+
+Replies store the original message ID. A quote uses the live message in the room when available. A quote outside the latest 50 messages can incur an additional Firestore read. If the original disappears while you are composing, cancel the reply to send the draft as a standalone message.
+
+Only the sender can choose **Delete message → Delete for everyone**. This clears the message text, reactions and reply link. The message ID, author, original timestamp and deletion timestamp remain so the conversation and existing replies show **Message deleted**. Other people's replies remain intact.
 
 ## Account setup and Home
 
