@@ -21,6 +21,8 @@ import { doc, updateDoc } from "firebase/firestore";
 import { sendEmailVerification, reload } from "firebase/auth";
 import { db } from "../firebase/config";
 import AppLoader from "../components/ui/AppLoader";
+import { useToast } from "../context/ToastContext";
+import LoadNotice from "../components/ui/LoadNotice";
 import AppButton from "../components/ui/AppButton";
 import { useAuth } from "../context/AuthContext";
 import {
@@ -106,7 +108,9 @@ export default function ProfileScreen({ navigation }) {
   const [editing, setEditing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const { hosted: myPlans, loading: loadingPlans, friends } = usePlans();
+  const { hosted: myPlans, statuses, friends, refresh } = usePlans();
+  const { showToast } = useToast();
+  const hostedKnown = statuses.Hosting === "ready" || myPlans.length > 0;
   const dirty = editing && bio.trim() !== (profile.bio ?? "").trim();
   const finishEditing = useCallback(
     (leave = false) => {
@@ -173,10 +177,12 @@ export default function ProfileScreen({ navigation }) {
   };
 
   async function saveAvatar(uri) {
+    if (uploading) return;
     setUploading(true);
     try {
       const url = await uploadToCloudinary(uri, user.uid);
       await updateDoc(doc(db, "users", user.uid), { avatarUrl: url });
+      showToast("Profile photo updated", "success");
     } catch {
       showDialog(
         errorDialog(
@@ -191,9 +197,11 @@ export default function ProfileScreen({ navigation }) {
   }
 
   const handleSave = async () => {
+    if (saving) return;
     setSaving(true);
     try {
       await updateDoc(doc(db, "users", user.uid), { bio: bio.trim() });
+      showToast("Bio saved", "success");
       setEditing(false);
     } catch {
       showDialog(
@@ -251,9 +259,10 @@ export default function ProfileScreen({ navigation }) {
             <Text style={styles.username}>@{profile?.username}</Text>
             <Text style={styles.email}>{user.email}</Text>
             <TouchableOpacity
+              accessibilityRole={verified ? "text" : "button"}
               disabled={verified || sending}
               onPress={verify}
-              style={{ padding: 10 }}
+              style={{ padding: 10, minHeight: 48, justifyContent: "center" }}
             >
               <Text style={styles.editText}>
                 {verified
@@ -269,16 +278,32 @@ export default function ProfileScreen({ navigation }) {
           <View style={styles.statsCard}>
             <Stat
               label="Plans hosted"
-              value={myPlans.filter((p) => p.date).length}
+              value={hostedKnown ? myPlans.filter((p) => p.date).length : "—"}
             />
             <View style={styles.statDiv} />
             <Stat
               label="Forks received"
-              value={myPlans.reduce((sum, p) => sum + (p.forks ?? 0), 0)}
+              value={
+                hostedKnown
+                  ? myPlans.reduce((sum, p) => sum + (p.forks ?? 0), 0)
+                  : "—"
+              }
             />
             <View style={styles.statDiv} />
-            <Stat label="Friends" value={friends.length} />
+            <Stat
+              label="Friends"
+              value={statuses.people === "ready" ? friends.length : "—"}
+            />
           </View>
+
+          {["failed", "cached"].includes(statuses.people) && (
+            <LoadNotice
+              status={statuses.people}
+              subject="friends"
+              retry={refresh}
+              hasData={!!friends.length}
+            />
+          )}
 
           {/* Bio */}
           <View
@@ -339,13 +364,25 @@ export default function ProfileScreen({ navigation }) {
           {/* My Plans */}
           <View style={styles.section}>
             <Text style={styles.sectionLabel}>Plans you've made</Text>
-            {loadingPlans ? (
-              <AppLoader size="large" label="Loading your plans…" />
-            ) : myPlans.length === 0 ? (
-              <Text style={styles.bioText}>
-                No plans yet. Create your first one!
-              </Text>
-            ) : (
+            <LoadNotice
+              status={statuses.Hosting}
+              subject="your plans"
+              retry={refresh}
+              hasData={!!myPlans.length}
+            />
+            {statuses.Hosting === "ready" && !myPlans.length && (
+              <>
+                <Text style={styles.bioText}>
+                  No plans yet. Who’s up for a lepak?
+                </Text>
+                <AppButton
+                  label="Create a plan"
+                  variant="secondary"
+                  onPress={() => navigation.navigate("CreatePlan")}
+                />
+              </>
+            )}
+            {!!myPlans.length && (
               <View style={styles.planList}>
                 {myPlans.slice(0, 5).map((plan) => (
                   <TouchableOpacity
@@ -397,6 +434,7 @@ export default function ProfileScreen({ navigation }) {
 
           {/* Logout */}
           <TouchableOpacity
+            accessibilityRole="button"
             style={styles.logoutBtn}
             disabled={saving || uploading}
             onPress={() =>
@@ -489,8 +527,18 @@ const styles = StyleSheet.create({
     alignItems: "center",
     ...Brutalist.btnShadow,
   },
-  username: { fontSize: 20, fontFamily: Families.display, color: C.text },
-  email: { fontSize: 13, fontFamily: Families.regular, color: C.muted },
+  username: {
+    textAlign: "center",
+    fontSize: 20,
+    fontFamily: Families.display,
+    color: C.text,
+  },
+  email: {
+    textAlign: "center",
+    fontSize: 13,
+    fontFamily: Families.regular,
+    color: C.muted,
+  },
 
   statsCard: {
     backgroundColor: C.surface,
@@ -504,7 +552,7 @@ const styles = StyleSheet.create({
   stat: { flex: 1, alignItems: "center", gap: 2 },
   statValue: { fontSize: 20, fontFamily: Families.bold, color: C.text },
   statLabel: {
-    fontSize: 10,
+    fontSize: 12,
     fontFamily: Families.bold,
     color: C.muted,
     textTransform: "uppercase",
@@ -540,6 +588,8 @@ const styles = StyleSheet.create({
     textAlignVertical: "top",
   },
   logoutBtn: {
+    minHeight: 48,
+    justifyContent: "center",
     backgroundColor: C.surfaceWarm,
     borderRadius: 8,
     borderWidth: Brutalist.borderWidth,
@@ -551,7 +601,7 @@ const styles = StyleSheet.create({
   logoutText: {
     fontSize: 14,
     fontFamily: Families.bold,
-    color: C.danger,
+    color: C.errorText,
   },
 
   planList: { gap: 12 },

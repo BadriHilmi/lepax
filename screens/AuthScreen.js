@@ -180,6 +180,11 @@ export default function AuthScreen() {
               {["login", "signup"].map((m) => (
                 <TouchableOpacity
                   key={m}
+                  accessibilityRole="tab"
+                  accessibilityState={{
+                    selected: mode === m,
+                    disabled: loading,
+                  }}
                   disabled={loading || mode === m}
                   style={[
                     styles.toggleTab,
@@ -407,7 +412,8 @@ export default function AuthScreen() {
             {!signup && (
               <TouchableOpacity
                 disabled={loading}
-                style={{ paddingVertical: 10 }}
+                accessibilityRole="button"
+                style={{ minHeight: 48, justifyContent: "center" }}
                 onPress={() =>
                   setup
                     ? requestLogout(
@@ -557,6 +563,8 @@ const styles = StyleSheet.create({
     borderColor: C.ink,
   },
   toggleTab: {
+    minHeight: 48,
+    justifyContent: "center",
     flex: 1,
     paddingVertical: 10,
     alignItems: "center",
@@ -568,7 +576,12 @@ const styles = StyleSheet.create({
     borderColor: C.ink,
     transform: [{ rotate: "-1deg" }],
   },
-  toggleText: { fontSize: 13, fontFamily: Families.bold, color: C.muted },
+  toggleText: {
+    textAlign: "center",
+    fontSize: 13,
+    fontFamily: Families.bold,
+    color: C.muted,
+  },
   toggleTextActive: { color: C.surface },
 
   form: { gap: 16 },
@@ -579,6 +592,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   input: {
+    minHeight: 48,
     backgroundColor: C.surface,
     borderWidth: 1.8,
     borderColor: C.ink,

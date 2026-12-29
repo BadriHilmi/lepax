@@ -32,20 +32,29 @@ function useToastFlip({ message, duration, action, id }, dismiss) {
     let reduced = null;
     let closing = false;
     let timer;
+    let revealed = false;
     function finish() {
       if (!active) return;
       active = false;
       dismiss(id);
     }
     function reveal() {
-      if (!active || closing || timer != null) return;
+      if (!active || closing || revealed) return;
+      revealed = true;
       setReady(true);
       if (Platform.OS === "ios")
         AccessibilityInfo.announceForAccessibility(message);
-      timer = setTimeout(
-        () => close.current?.(),
-        toastDuration(duration, !!action),
-      );
+      const durationMs = toastDuration(duration, !!action);
+      function schedule(ms) {
+        if (active && !closing)
+          timer = setTimeout(() => close.current?.(), Math.max(durationMs, ms));
+      }
+      if (Platform.OS === "android") {
+        AccessibilityInfo.getRecommendedTimeoutMillis(durationMs).then(
+          schedule,
+          () => schedule(durationMs),
+        );
+      } else schedule(durationMs);
     }
     function motion(value) {
       if (!active) return;

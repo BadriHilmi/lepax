@@ -1,5 +1,5 @@
 import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
-import { VIBE_COLORS, C, Families, Typography } from "../constants/theme";
+import { VIBE_COLORS, C, Families, Touch } from "../constants/theme";
 
 import {
   Coffee,
@@ -81,7 +81,13 @@ export default function VibeTag({ label, onPress }) {
 
   if (onPress) {
     return (
-      <TouchableOpacity onPress={onPress} activeOpacity={0.8}>
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel={"Filter by " + label}
+        style={Touch.action}
+        onPress={onPress}
+        activeOpacity={0.8}
+      >
         {Content}
       </TouchableOpacity>
     );
@@ -106,7 +112,7 @@ const styles = StyleSheet.create({
     elevation: 1,
   },
   text: {
-    fontSize: 10,
+    fontSize: 12,
     fontFamily: Families.bold,
     textTransform: "uppercase",
     letterSpacing: 0.5,

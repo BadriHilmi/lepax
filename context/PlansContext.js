@@ -9,6 +9,7 @@ import {
 import { AppState } from "react-native";
 import { collection, onSnapshot, query, where } from "firebase/firestore";
 import { db } from "../firebase/config";
+import { feedStatus, feedKeys } from "../utils/loadState";
 import { chunks, planLists } from "../utils/plans";
 import { useToast } from "./ToastContext";
 import { useAuth } from "./AuthContext";
@@ -27,7 +28,7 @@ export function PlansProvider({ children }) {
   const [nudges, setNudges] = useState([]);
   const [outgoing, setOutgoing] = useState([]);
   const [pending, setPending] = useState(0);
-  const [failed, setFailed] = useState(false);
+
   const friendKey = JSON.stringify(profile.friends ?? []);
   const groups = useMemo(() => chunks(JSON.parse(friendKey)), [friendKey]);
 
@@ -99,19 +100,22 @@ export function PlansProvider({ children }) {
         where("visibility", "==", "friends"),
       );
     });
-    setFailed(false);
+
     setFeeds({});
     const stops = Object.entries(streams).map(([key, source]) =>
       onSnapshot(
         source,
+        { includeMetadataChanges: true },
         (snap) => {
           const rows = snap.docs.map((row) => ({ ...row.data(), id: row.id }));
-          setFeeds((old) => ({ ...old, [key]: rows }));
+          setFeeds((old) => ({
+            ...old,
+            [key]: { rows, fromCache: snap.metadata.fromCache },
+          }));
         },
         (err) => {
           console.warn("Plan feed", key, err.code);
-          setFailed(true);
-          setFeeds((old) => ({ ...old, [key]: [] }));
+          setFeeds((old) => ({ ...old, [key]: { rows: [], failed: true } }));
         },
       ),
     );
@@ -122,7 +126,7 @@ export function PlansProvider({ children }) {
     () =>
       Object.entries(feeds)
         .filter(([k]) => k.startsWith("people"))
-        .flatMap(([, rows]) => rows)
+        .flatMap(([, feed]) => feed.rows)
         .filter((person) => person.friends?.includes(uid)),
     [feeds, uid],
   );
@@ -131,14 +135,14 @@ export function PlansProvider({ children }) {
       planLists(
         Object.entries(feeds)
           .filter(([key]) => !key.startsWith("people"))
-          .flatMap(([, rows]) => rows),
+          .flatMap(([, feed]) => feed.rows),
         uid,
         friends.map((person) => person.uid),
         now,
       ),
     [feeds, friends, uid, now],
   );
-  const hosted = [...(feeds.hosted ?? [])].sort(
+  const hosted = [...(feeds.hosted?.rows ?? [])].sort(
     (a, b) =>
       (Date.parse(b.date) || b.createdAt?.toMillis?.() || 0) -
       (Date.parse(a.date) || a.createdAt?.toMillis?.() || 0),
@@ -148,7 +152,18 @@ export function PlansProvider({ children }) {
     setFeeds({});
     setRevision((n) => n + 1);
   };
+  const statuses = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(feedKeys(groups.length)).map(([name, keys]) => [
+          name,
+          feedStatus(feeds, keys),
+        ]),
+      ),
+    [feeds, groups],
+  );
   const loading = Object.keys(feeds).length < 5 + 2 * groups.length;
+  const failed = Object.values(feeds).some((feed) => feed.failed);
   useEffect(() => {
     if (loading || failed || !nudges || !outgoing) return;
     const items = [
@@ -181,8 +196,7 @@ export function PlansProvider({ children }) {
         pending,
         nudges,
         outgoing,
-        loading,
-        failed,
+        statuses,
         refresh,
         now,
       }}

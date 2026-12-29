@@ -7,8 +7,15 @@ import {
   StyleSheet,
   Keyboard,
 } from "react-native";
-import DateTimePickerModal from "react-native-modal-datetime-picker";
-import { C, Typography, Spacing, BorderRadius } from "../constants/theme";
+import DateTimeSheet from "./ui/DateTimeSheet";
+import {
+  C,
+  Typography,
+  Spacing,
+  BorderRadius,
+  Families,
+  Brutalist,
+} from "../constants/theme";
 import AppIcon from "./AppIcon";
 import {
   formatDateDisplay,
@@ -23,6 +30,7 @@ const DatePickerInput = ({
   mode = "date",
   required = false,
   minimumDate,
+  futureOnly = false,
   maximumDate,
   placeholder = "Select date",
 }) => {
@@ -68,6 +76,10 @@ const DatePickerInput = ({
         </Text>
       )}
       <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel={[label, value ? formatDate(value) : placeholder]
+          .filter(Boolean)
+          .join(", ")}
         style={styles.input}
         onPress={showPicker}
         activeOpacity={0.8}
@@ -75,22 +87,24 @@ const DatePickerInput = ({
         <AppIcon
           name={mode === "time" ? "clock" : "calendar"}
           size={18}
-          color={C.muted}
+          color={C.primaryDark}
         />
         <Text style={[styles.inputText, !value && styles.placeholderText]}>
           {value ? formatDate(value) : placeholder}
         </Text>
-        <AppIcon name="chevronDown" size={18} color={C.muted} />
+        <AppIcon name="chevronDown" size={18} color={C.primaryDark} />
       </TouchableOpacity>
-      <DateTimePickerModal
-        isVisible={isPickerVisible}
-        mode={mode}
-        date={value || new Date()}
-        minimumDate={minimumDate}
-        maximumDate={maximumDate}
-        onConfirm={handleConfirm}
-        onCancel={hidePicker}
-      />
+      {isPickerVisible && (
+        <DateTimeSheet
+          futureOnly={futureOnly}
+          mode={mode}
+          date={value}
+          minimumDate={minimumDate}
+          maximumDate={maximumDate}
+          onConfirm={handleConfirm}
+          onCancel={hidePicker}
+        />
+      )}
     </View>
   );
 };
@@ -99,18 +113,18 @@ const styles = StyleSheet.create({
   container: { marginBottom: Spacing.md },
   label: {
     fontSize: Typography.sm,
-    fontWeight: Typography.semibold,
+    fontFamily: Families.bold,
     color: C.text,
     marginBottom: Spacing.xs,
   },
-  required: { color: C.danger },
+  required: { color: C.errorText },
   input: {
     flexDirection: "row",
     alignItems: "center",
     gap: Spacing.md,
     backgroundColor: C.surface,
-    borderWidth: 1,
-    borderColor: C.border,
+    borderWidth: Brutalist.borderWidth,
+    borderColor: C.ink,
     borderRadius: BorderRadius.lg,
     paddingHorizontal: Spacing.md,
     paddingVertical: Spacing.md,
@@ -118,11 +132,12 @@ const styles = StyleSheet.create({
   },
   inputText: {
     flex: 1,
+    fontFamily: Families.medium,
     fontSize: Typography.md,
     color: C.text,
   },
   placeholderText: {
-    color: C.muted,
+    color: C.primaryDark,
   },
 });
 

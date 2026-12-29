@@ -3,14 +3,13 @@ import { useCallback, useState, useRef, useEffect } from "react";
 import {
   KeyboardAvoidingView,
   Keyboard,
-  Platform,
+  useWindowDimensions,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
   View,
-  StatusBar,
 } from "react-native";
 import { usePreventRemove } from "@react-navigation/native";
 import { makePlan, savePlan } from "../firebase/plans";
@@ -46,13 +45,15 @@ import {
   Families,
   Brutalist,
   Spacing,
+  Touch,
 } from "../constants/theme";
+import LoadNotice from "../components/ui/LoadNotice";
 import DatePickerInput from "../components/DatePickerInput";
 import QuickPlan from "../components/QuickPlan";
 import SpotPicker from "../components/SpotPicker";
 import FormField, { FieldError } from "../components/FormField";
 import AppIcon from "../components/AppIcon";
-import DateTimePickerModal from "react-native-modal-datetime-picker";
+import DateTimeSheet from "../components/ui/DateTimeSheet";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -96,7 +97,7 @@ const makeStop = () => ({
 
 export default function CreatePlanScreen({ navigation, route }) {
   const { profile, user } = useAuth();
-  const { friends, hosted } = usePlans();
+  const { friends, hosted, statuses, refresh } = usePlans();
   const { showToast } = useToast();
   const { showDialog } = useDialog();
   const insets = useSafeAreaInsets();
@@ -112,7 +113,11 @@ export default function CreatePlanScreen({ navigation, route }) {
   const detailRefs = useRef({});
   const [showRequired, setShowRequired] = useState(false);
   const [focusError, setFocusError] = useState(null);
-  const [saving, setSaving] = useState(false);
+  const [savingAction, setSavingAction] = useState(null);
+  const saving = savingAction !== null;
+  const saveLock = useRef(false);
+  const { width, fontScale } = useWindowDimensions();
+  const stackFooter = width / fontScale < 265 && !typing;
   const [visibility, setVisibility] = useState(
     edit?.draftAudience ||
       edit?.visibility ||
@@ -311,7 +316,7 @@ export default function CreatePlanScreen({ navigation, route }) {
     ? { planId: copy.id, hostUsername: copy.hostUsername }
     : edit?.forkedFrom;
   async function submit(draft = false, confirmed = false) {
-    if (saving || completed) return;
+    if (saveLock.current || completed) return;
     if (!checkDetails(draft)) return;
     Keyboard.dismiss();
     const values = {
@@ -361,7 +366,8 @@ export default function CreatePlanScreen({ navigation, route }) {
           return;
         }
       }
-      setSaving(true);
+      saveLock.current = true;
+      setSavingAction(draft ? "draft" : "plan");
       const id = await savePlan(db, profile, values, {
         editId: edit?.id,
         originalPlan: edit,
@@ -386,7 +392,8 @@ export default function CreatePlanScreen({ navigation, route }) {
         ),
       );
     } finally {
-      setSaving(false);
+      saveLock.current = false;
+      setSavingAction(null);
     }
   }
 
@@ -401,14 +408,16 @@ export default function CreatePlanScreen({ navigation, route }) {
   return (
     <KeyboardAvoidingView style={styles.root} behavior="padding">
       {/* Nav */}
-      <View style={[styles.navBar, { paddingTop: insets.top + 12 }]}>
+      <View style={[styles.navBar, { paddingTop: insets.top + Spacing.xs }]}>
         <TouchableOpacity
           onPress={() => (step > 1 ? moveTo(step - 1) : navigation.goBack())}
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          accessibilityRole="button"
+          style={Touch.action}
+          disabled={saving}
         >
           <Text style={styles.back}>{step > 1 ? "← Back" : "Cancel"}</Text>
         </TouchableOpacity>
-        <Text style={styles.navTitle}>
+        <Text accessibilityRole="header" style={styles.navTitle}>
           {edit ? "Edit plan" : copy ? "Copy plan" : "New plan"}
         </Text>
         <Text style={styles.stepCount}>
@@ -417,7 +426,13 @@ export default function CreatePlanScreen({ navigation, route }) {
       </View>
 
       {/* Progress bar */}
-      <View style={styles.progressTrack}>
+      <View
+        accessible
+        accessibilityRole="progressbar"
+        accessibilityLabel="Plan progress"
+        accessibilityValue={{ min: 1, max: STEPS.length, now: step }}
+        style={styles.progressTrack}
+      >
         <View
           style={[
             styles.progressFill,
@@ -428,6 +443,7 @@ export default function CreatePlanScreen({ navigation, route }) {
 
       <ScrollView
         key={step}
+        pointerEvents={saving ? "none" : "auto"}
         {...scrollProps}
         style={{ flex: 1 }}
         contentContainerStyle={[
@@ -455,11 +471,21 @@ export default function CreatePlanScreen({ navigation, route }) {
             <Text style={styles.fieldLabel}>
               Invite people · {invited.length} selected
             </Text>
+            <LoadNotice
+              status={statuses.people}
+              subject="friends"
+              hasData={!!guests.length}
+              retry={refresh}
+            />
             {guests.length ? (
               <View style={styles.vibeGrid}>
                 {guests.map((person) => (
                   <TouchableOpacity
                     key={person.uid}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{
+                      checked: invited.includes(person.uid),
+                    }}
                     style={[
                       styles.choice,
                       invited.includes(person.uid) && styles.chosen,
@@ -481,33 +507,40 @@ export default function CreatePlanScreen({ navigation, route }) {
               </View>
             ) : (
               <TouchableOpacity
+                style={{ minHeight: 48, justifyContent: "center" }}
+                accessibilityRole="button"
                 onPress={() => navigation.navigate("AddFriend")}
               >
                 <Text style={styles.back}>Find friends to invite →</Text>
               </TouchableOpacity>
             )}
-            {invited.some((id) => !guests.some((p) => p.uid === id)) && (
-              <TouchableOpacity
-                onPress={() =>
-                  showDialog(
-                    destructiveAction({
-                      title: "Remove invitations?",
-                      message:
-                        "People outside your friend list will be removed from this plan’s invitation list.",
-                      confirmText: "Remove",
-                      onConfirm: () =>
-                        setInvited((ids) =>
-                          ids.filter((id) => guests.some((p) => p.uid === id)),
-                        ),
-                    }),
-                  )
-                }
-              >
-                <Text style={styles.back}>
-                  Remove invitations outside your friend list
-                </Text>
-              </TouchableOpacity>
-            )}
+            {statuses.people === "ready" &&
+              invited.some((id) => !guests.some((p) => p.uid === id)) && (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  style={Touch.action}
+                  onPress={() =>
+                    showDialog(
+                      destructiveAction({
+                        title: "Remove invitations?",
+                        message:
+                          "People outside your friend list will be removed from this plan’s invitation list.",
+                        confirmText: "Remove",
+                        onConfirm: () =>
+                          setInvited((ids) =>
+                            ids.filter((id) =>
+                              guests.some((p) => p.uid === id),
+                            ),
+                          ),
+                      }),
+                    )
+                  }
+                >
+                  <Text style={styles.back}>
+                    Remove invitations outside your friend list
+                  </Text>
+                </TouchableOpacity>
+              )}
           </View>
         )}
 
@@ -590,26 +623,37 @@ export default function CreatePlanScreen({ navigation, route }) {
           style={[
             styles.footer,
             {
-              paddingTop: typing ? 6 : 20,
+              paddingTop: typing ? 6 : 12,
               paddingBottom: typing ? 6 : Math.max(12, insets.bottom),
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 12,
+              flexDirection: stackFooter ? "column" : "row",
+              alignItems: stackFooter ? "stretch" : "center",
+              gap: Spacing.sm,
             },
           ]}
         >
           {!edit?.date && (
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityState={{
+                busy: savingAction === "draft",
+                disabled: saving,
+              }}
               disabled={saving}
               onPress={() => submit(true)}
-              style={{ paddingVertical: 12 }}
+              style={[
+                Touch.action,
+                { alignItems: "center" },
+                !stackFooter && { maxWidth: "38%" },
+              ]}
             >
-              <Text style={styles.back}>Save draft</Text>
+              <Text style={[styles.back, { textAlign: "center" }]}>
+                {savingAction === "draft" ? "Saving…" : "Save draft"}
+              </Text>
             </TouchableOpacity>
           )}
           {step < STEPS.length ? (
             <AppButton
-              style={{ flex: 1 }}
+              style={!stackFooter && { flex: 1 }}
               disabled={!canNext || saving}
               label={step === 3 && !hasStops ? "Skip itinerary →" : "Continue"}
               onPress={() => {
@@ -618,9 +662,10 @@ export default function CreatePlanScreen({ navigation, route }) {
             />
           ) : (
             <AppButton
-              style={{ flex: 1 }}
+              style={!stackFooter && { flex: 1 }}
+              disabled={saving}
               onPress={() => submit(false)}
-              loading={saving}
+              loading={savingAction === "plan"}
               loadingLabel="Saving…"
               label={edit?.date ? "Save changes" : "Post plan"}
             />
@@ -639,6 +684,8 @@ function StepVisibility({ visibility, onSelect }) {
       {VISIBILITY_OPTIONS.map((opt) => (
         <TouchableOpacity
           key={opt.value}
+          accessibilityRole="radio"
+          accessibilityState={{ checked: visibility === opt.value }}
           style={[
             styles.visCard,
             visibility === opt.value && styles.visCardActive,
@@ -708,6 +755,8 @@ function StepDetails({
   onChange,
 }) {
   const { showDialog } = useDialog();
+  const { width, fontScale } = useWindowDimensions();
+  const stackFields = width / fontScale < 280;
   function switchPlatform(app) {
     if (platform === app) return;
     function change() {
@@ -760,7 +809,7 @@ function StepDetails({
           onChange={onDateChange}
           mode="datetime"
           required
-          minimumDate={new Date()}
+          futureOnly
           placeholder="Pick a date and time"
         />
         <FieldError message={(showRequired || !!date) && errors.date} />
@@ -770,6 +819,7 @@ function StepDetails({
         {["Today", "Tomorrow", "Weekend"].map((label, i) => (
           <TouchableOpacity
             key={label}
+            accessibilityRole="button"
             style={styles.choice}
             onPress={() => {
               const next = new Date();
@@ -785,13 +835,15 @@ function StepDetails({
           </TouchableOpacity>
         ))}
       </View>
-      <View style={{ flexDirection: "row", gap: 10 }}>
+      <View style={{ flexDirection: stackFields ? "column" : "row", gap: 10 }}>
         {[false, true].map((value) => (
           <TouchableOpacity
             key={String(value)}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: online === value }}
             style={[
               styles.choice,
-              { flex: 1 },
+              !stackFields && { flex: 1 },
               online === value && styles.chosen,
             ]}
             onPress={() => setOnline(value)}
@@ -814,6 +866,8 @@ function StepDetails({
             {["Discord", "Google Meet", "Zoom", "WhatsApp"].map((app) => (
               <TouchableOpacity
                 key={app}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: platform === app }}
                 style={[styles.choice, platform === app && styles.chosen]}
                 onPress={() => switchPlatform(app)}
               >
@@ -873,9 +927,9 @@ function StepDetails({
           onChange={onChange}
         />
       )}
-      <View style={{ flexDirection: "row", gap: 12 }}>
+      <View style={{ flexDirection: stackFields ? "column" : "row", gap: 12 }}>
         <FormField
-          containerStyle={{ flex: 1 }}
+          containerStyle={!stackFields && { flex: 1 }}
           label="RM per person"
           error={errors.budget}
           labelStyle={styles.fieldLabel}
@@ -897,7 +951,7 @@ function StepDetails({
           />
         </FormField>
         <FormField
-          containerStyle={{ flex: 1 }}
+          containerStyle={!stackFields && { flex: 1 }}
           label="Max including you"
           error={errors.capacity}
           labelStyle={styles.fieldLabel}
@@ -960,35 +1014,46 @@ function StepItinerary({
       </View>
       {itinerary.map((item, i) => (
         <View key={item.id} style={styles.stopCardBody}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 15 }}>
-            <Text style={[styles.back, { flex: 1 }]}>
+          <View
+            style={{
+              flexDirection: "row",
+              flexWrap: "wrap",
+              alignItems: "center",
+            }}
+          >
+            <Text style={[styles.back, { flexGrow: 1, flexBasis: 78 }]}>
               STOP {String(i + 1).padStart(2, "0")}
             </Text>
-            {i > 0 && (
+            <View style={{ flexDirection: "row", marginLeft: "auto" }}>
+              {i > 0 && (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel={`Move stop ${i + 1} up`}
+                  style={Touch.icon}
+                  onPress={() => onMove(i, -1)}
+                >
+                  <ArrowUp size={20} color={C.ink} />
+                </TouchableOpacity>
+              )}
+              {i < itinerary.length - 1 && (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel={`Move stop ${i + 1} down`}
+                  style={Touch.icon}
+                  onPress={() => onMove(i, 1)}
+                >
+                  <ArrowDown size={20} color={C.ink} />
+                </TouchableOpacity>
+              )}
               <TouchableOpacity
-                accessibilityLabel="Move up"
-                hitSlop={8}
-                onPress={() => onMove(i, -1)}
+                accessibilityRole="button"
+                accessibilityLabel={`Delete stop ${i + 1}`}
+                style={Touch.icon}
+                onPress={() => onRemove(item)}
               >
-                <ArrowUp size={20} color={C.ink} />
+                <AppIcon name="trash" size={20} color={C.errorText} />
               </TouchableOpacity>
-            )}
-            {i < itinerary.length - 1 && (
-              <TouchableOpacity
-                accessibilityLabel="Move down"
-                hitSlop={8}
-                onPress={() => onMove(i, 1)}
-              >
-                <ArrowDown size={20} color={C.ink} />
-              </TouchableOpacity>
-            )}
-            <TouchableOpacity
-              accessibilityLabel="Delete stop"
-              hitSlop={8}
-              onPress={() => onRemove(item)}
-            >
-              <AppIcon name="trash" size={19} color={C.danger} />
-            </TouchableOpacity>
+            </View>
           </View>
           <TextInput
             onFocus={onFieldFocus}
@@ -1001,8 +1066,17 @@ function StepItinerary({
             value={item.activity}
             onChangeText={(v) => onUpdate(item.id, "activity", v)}
           />
-          <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+          <View
+            style={{
+              flexDirection: "row",
+              flexWrap: "wrap",
+              gap: 8,
+              alignItems: "center",
+            }}
+          >
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={`Stop ${i + 1} time, ${item.time || "set time"}`}
               style={styles.choice}
               onPress={() => {
                 Keyboard.dismiss();
@@ -1013,7 +1087,11 @@ function StepItinerary({
               <Text style={styles.fieldLabel}>{item.time || "Set time"}</Text>
             </TouchableOpacity>
             {item.time ? (
-              <TouchableOpacity onPress={() => onUpdate(item.id, "time", "")}>
+              <TouchableOpacity
+                accessibilityRole="button"
+                style={{ minHeight: 48, justifyContent: "center" }}
+                onPress={() => onUpdate(item.id, "time", "")}
+              >
                 <Text style={styles.back}>Clear time</Text>
               </TouchableOpacity>
             ) : null}
@@ -1033,6 +1111,8 @@ function StepItinerary({
           />
           {!item.location && !!mainLocation && (
             <TouchableOpacity
+              accessibilityRole="button"
+              style={Touch.action}
               onPress={() => onUpdate(item.id, "location", mainLocation)}
             >
               <Text style={styles.back} numberOfLines={1}>
@@ -1045,34 +1125,40 @@ function StepItinerary({
           )}
         </View>
       ))}
-      <TouchableOpacity style={styles.addStopBtn} onPress={onAdd}>
+      <TouchableOpacity
+        accessibilityRole="button"
+        style={styles.addStopBtn}
+        onPress={onAdd}
+      >
         <Text style={styles.addStopText}>
           + Add {itinerary.length ? "another" : "a"} stop
         </Text>
       </TouchableOpacity>
-      <DateTimePickerModal
-        isVisible={!!current}
-        mode="time"
-        date={initial}
-        onCancel={() => setActive(null)}
-        onConfirm={(picked) => {
-          const hour = picked.getHours();
-          onUpdate(
-            active,
-            "time",
-            (hour % 12 || 12) +
-              ":" +
-              String(picked.getMinutes()).padStart(2, "0") +
-              (hour >= 12 ? " PM" : " AM"),
-          );
-          setActive(null);
-        }}
-      />
+      {current && (
+        <DateTimeSheet
+          mode="time"
+          date={initial}
+          onCancel={() => setActive(null)}
+          onConfirm={(picked) => {
+            const hour = picked.getHours();
+            onUpdate(
+              active,
+              "time",
+              (hour % 12 || 12) +
+                ":" +
+                String(picked.getMinutes()).padStart(2, "0") +
+                (hour >= 12 ? " PM" : " AM"),
+            );
+            setActive(null);
+          }}
+        />
+      )}
     </View>
   );
 }
 
 function StepVibes({ selectedVibes, onToggle }) {
+  const { width, fontScale } = useWindowDimensions();
   return (
     <View style={styles.form}>
       <Text style={styles.visLabel}>
@@ -1085,13 +1171,16 @@ function StepVibes({ selectedVibes, onToggle }) {
             <TouchableOpacity
               key={v}
               accessibilityRole="checkbox"
-              accessibilityState={{ checked: selected }}
+              accessibilityState={{
+                checked: selected,
+                disabled: !selected && selectedVibes.length === 3,
+              }}
               disabled={!selected && selectedVibes.length === 3}
               onPress={() => onToggle(v)}
               style={[
                 styles.choice,
                 {
-                  width: "48%",
+                  width: (width - 48) / fontScale < 240 ? "100%" : "48%",
                   minHeight: 76,
                   flexDirection: "column",
                   backgroundColor: VIBE_COLORS[v].bg,
@@ -1134,17 +1223,22 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: 20,
-    paddingTop:
-      Platform.OS === "ios" ? 56 : (StatusBar.currentHeight || 0) + 12,
-    paddingBottom: 12,
+    paddingBottom: Spacing.xs,
+    gap: Spacing.sm,
   },
   back: { fontSize: 14, color: C.primary, fontFamily: Families.bold },
-  navTitle: { fontSize: 16, fontFamily: Families.display, color: C.text },
+  navTitle: {
+    flexShrink: 1,
+    textAlign: "center",
+    fontSize: 16,
+    fontFamily: Families.display,
+    color: C.text,
+  },
   stepCount: {
     fontSize: 12,
     fontFamily: Families.bold,
     color: C.muted,
-    width: 40,
+    minWidth: 40,
     textAlign: "right",
   },
 
@@ -1213,6 +1307,7 @@ const styles = StyleSheet.create({
   // Form
   form: { gap: 16 },
   choice: {
+    minHeight: 48,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
@@ -1225,7 +1320,12 @@ const styles = StyleSheet.create({
     backgroundColor: C.surface,
   },
   chosen: { backgroundColor: C.sun, ...Brutalist.btnShadow },
-  fieldLabel: { fontSize: 12, fontFamily: Families.bold, color: C.text },
+  fieldLabel: {
+    flexShrink: 1,
+    fontSize: 12,
+    fontFamily: Families.bold,
+    color: C.text,
+  },
   input: {
     backgroundColor: C.surface,
     borderWidth: 1.8,
@@ -1248,6 +1348,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   addStopBtn: {
+    ...Touch.action,
     borderWidth: 1.8,
     borderColor: C.ink,
     borderStyle: "dashed",

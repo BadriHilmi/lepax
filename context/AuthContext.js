@@ -3,6 +3,7 @@ import { onAuthStateChanged, signOut } from "firebase/auth";
 import { useDialog } from "./DialogContext";
 import { logoutConfirmation } from "../utils/confirmations";
 import { doc, onSnapshot } from "firebase/firestore";
+import { documentState } from "../utils/loadState";
 import { auth, db } from "../firebase/config";
 
 const AuthContext = createContext(null);
@@ -27,9 +28,12 @@ export function AuthProvider({ children }) {
 
       unsubscribe = onSnapshot(
         doc(db, "users", account.uid),
+        { includeMetadataChanges: true },
         (snap) => {
           if (auth.currentUser?.uid !== account.uid) return;
-          setProfile(snap.exists() ? snap.data() : null);
+          const state = documentState(snap.exists(), snap.metadata.fromCache);
+          setProfileError(state === "cached");
+          setProfile(state === "ready" ? snap.data() : null);
           setLoading(false);
         },
         () => {

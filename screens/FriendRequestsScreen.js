@@ -16,23 +16,25 @@ import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
 import { useDialog } from "../context/DialogContext";
 import { errorDialog } from "../utils/feedback";
-import { C, Typography } from "../constants/theme";
+import { C, Families } from "../constants/theme";
 import Avatar from "../components/Avatar";
 import AppIcon from "../components/AppIcon";
-import AppLoader from "../components/ui/AppLoader";
+import AppButton from "../components/ui/AppButton";
+import { useToast } from "../context/ToastContext";
+import LoadNotice from "../components/ui/LoadNotice";
 
 export default function FriendRequestsScreen({ navigation }) {
   const { user } = useAuth();
+  const { showToast } = useToast();
   const { showDialog } = useDialog();
   const [requests, setRequests] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [status, setStatus] = useState("loading");
   const [retry, setRetry] = useState(0);
-  const [failed, setFailed] = useState(false);
-  const [processing, setProcessing] = useState(null); // uid being processed
+
+  const [processing, setProcessing] = useState(null);
 
   useEffect(() => {
-    setFailed(false);
-    setLoading(true);
+    setStatus("loading");
     const q = query(
       collection(db, "friendRequests"),
       where("toUid", "==", user.uid),
@@ -40,13 +42,13 @@ export default function FriendRequestsScreen({ navigation }) {
     );
     const unsub = onSnapshot(
       q,
+      { includeMetadataChanges: true },
       (snap) => {
         setRequests(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-        setLoading(false);
+        setStatus(snap.metadata.fromCache ? "cached" : "ready");
       },
       () => {
-        setFailed(true);
-        setLoading(false);
+        setStatus("failed");
       },
     );
     return unsub;
@@ -54,9 +56,15 @@ export default function FriendRequestsScreen({ navigation }) {
 
   async function respond(req, accept) {
     if (processing) return;
-    setProcessing(req.fromUid);
+    setProcessing({ uid: req.fromUid, accept });
     try {
       await respondToFriend(db, user.uid, req, accept);
+      showToast(
+        accept
+          ? "You’re now friends with @" + req.fromUsername
+          : "Request declined",
+        "success",
+      );
     } catch {
       showDialog(
         errorDialog(
@@ -76,7 +84,8 @@ export default function FriendRequestsScreen({ navigation }) {
       <View style={styles.navBar}>
         <TouchableOpacity
           onPress={() => navigation.goBack()}
-          style={{ width: 60 }}
+          accessibilityRole="button"
+          style={{ minWidth: 60, minHeight: 48, justifyContent: "center" }}
         >
           <Text style={styles.back}>← Back</Text>
         </TouchableOpacity>
@@ -85,13 +94,23 @@ export default function FriendRequestsScreen({ navigation }) {
       </View>
 
       <FlatList
-        ListHeaderComponent={<Inbox navigation={navigation} />}
+        ListHeaderComponent={
+          <>
+            <Inbox navigation={navigation} />
+            <LoadNotice
+              status={status}
+              subject="friend requests"
+              retry={() => setRetry((r) => r + 1)}
+              hasData={!!requests.length}
+            />
+          </>
+        }
         data={requests}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.list}
         showsVerticalScrollIndicator={false}
         renderItem={({ item }) => {
-          const isProcessing = processing === item.fromUid;
+          const isProcessing = processing?.uid === item.fromUid;
           return (
             <View style={styles.row}>
               <View style={styles.rowLeft}>
@@ -100,45 +119,33 @@ export default function FriendRequestsScreen({ navigation }) {
                   username={item.fromUsername}
                   size={44}
                 />
-                <View>
+                <View style={{ flex: 1 }}>
                   <Text style={styles.rowName}>@{item.fromUsername}</Text>
                   <Text style={styles.rowSub}>wants to be your friend</Text>
                 </View>
               </View>
               <View style={styles.rowActions}>
-                {isProcessing ? (
-                  <AppLoader accessibilityLabel="Updating request" />
-                ) : (
-                  <>
-                    <TouchableOpacity
-                      style={styles.acceptBtn}
-                      onPress={() => respond(item, true)}
-                    >
-                      <Text style={styles.acceptBtnText}>Accept</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.declineBtn}
-                      onPress={() => respond(item, false)}
-                    >
-                      <Text style={styles.declineBtnText}>Decline</Text>
-                    </TouchableOpacity>
-                  </>
-                )}
+                <AppButton
+                  label="Decline"
+                  variant="secondary"
+                  disabled={!!processing}
+                  loading={isProcessing && !processing.accept}
+                  loadingLabel="Declining…"
+                  onPress={() => respond(item, false)}
+                />
+                <AppButton
+                  label="Accept"
+                  disabled={!!processing}
+                  loading={isProcessing && processing.accept}
+                  loadingLabel="Accepting…"
+                  onPress={() => respond(item, true)}
+                />
               </View>
             </View>
           );
         }}
         ListEmptyComponent={
-          failed ? (
-            <TouchableOpacity
-              onPress={() => setRetry((r) => r + 1)}
-              style={{ padding: 20 }}
-            >
-              <Text>Requests unavailable · Retry</Text>
-            </TouchableOpacity>
-          ) : loading ? (
-            <AppLoader size="large" label="Loading requests…" />
-          ) : (
+          status === "ready" && (
             <View style={styles.empty}>
               <View style={styles.emptyIcon}>
                 <AppIcon name="mailOpen" size={30} color={C.primary} />
@@ -170,48 +177,25 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderColor: C.border,
   },
-  back: { fontSize: 15, color: C.primary, fontWeight: Typography.semibold },
-  navTitle: { fontSize: 15, fontWeight: Typography.bold, color: C.text },
+  back: { fontSize: 15, color: C.primary, fontFamily: Families.semibold },
+  navTitle: { fontSize: 15, fontFamily: Families.bold, color: C.text },
 
   list: { paddingTop: 16, paddingHorizontal: 20, paddingBottom: 60 },
 
   row: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
     paddingVertical: 16,
     borderBottomWidth: 1,
     borderColor: C.border,
     gap: 10,
   },
-  rowLeft: { flexDirection: "row", alignItems: "center", gap: 12, flex: 1 },
-  rowName: { fontSize: 15, fontWeight: Typography.semibold, color: C.text },
-  rowSub: { fontSize: 12, color: C.muted, marginTop: 2 },
-  rowActions: { flexDirection: "row", gap: 8, alignItems: "center" },
-
-  acceptBtn: {
-    backgroundColor: C.primary,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 8,
-  },
-  acceptBtnText: {
-    color: C.surface,
-    fontWeight: Typography.bold,
-    fontSize: 13,
-  },
-
-  declineBtn: {
-    borderWidth: 1,
-    borderColor: C.border,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 8,
-  },
-  declineBtnText: {
-    color: C.muted,
-    fontWeight: Typography.semibold,
-    fontSize: 13,
+  rowLeft: { flexDirection: "row", alignItems: "center", gap: 12 },
+  rowName: { fontSize: 15, fontFamily: Families.semibold, color: C.text },
+  rowSub: { fontSize: 12, color: C.primaryDark, marginTop: 2 },
+  rowActions: {
+    flexDirection: "row",
+    gap: 8,
+    flexWrap: "wrap",
+    justifyContent: "flex-end",
   },
 
   empty: { alignItems: "center", paddingTop: 60, paddingHorizontal: 32 },
@@ -228,13 +212,13 @@ const styles = StyleSheet.create({
   },
   emptyTitle: {
     fontSize: 16,
-    fontWeight: Typography.bold,
+    fontFamily: Families.bold,
     color: C.text,
     marginBottom: 6,
   },
   emptySub: {
     fontSize: 14,
-    color: C.muted,
+    color: C.primaryDark,
     textAlign: "center",
     lineHeight: 20,
   },

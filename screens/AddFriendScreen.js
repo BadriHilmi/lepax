@@ -28,14 +28,18 @@ import { useDialog } from "../context/DialogContext";
 import { errorDialog } from "../utils/feedback";
 import { usernameFor } from "../utils/accounts";
 import { FieldError } from "../components/FormField";
-import { C, Typography, Families, Brutalist } from "../constants/theme";
+import { C, Families, Brutalist } from "../constants/theme";
 import Avatar from "../components/Avatar";
 import AppIcon from "../components/AppIcon";
+import LoadNotice from "../components/ui/LoadNotice";
+import { useToast } from "../context/ToastContext";
 import AppLoader from "../components/ui/AppLoader";
 
 export default function AddFriendScreen({ navigation }) {
   const { user, profile } = useAuth();
   const { showDialog } = useDialog();
+  const { showToast } = useToast();
+  const [searchStatus, setSearchStatus] = useState("idle");
   const [search, setSearch] = useState("");
   const [searchError, setSearchError] = useState("");
   const [results, setResults] = useState([]);
@@ -51,6 +55,7 @@ export default function AddFriendScreen({ navigation }) {
       return;
     }
     Keyboard.dismiss();
+    setSearchStatus("loading");
     setLoading(true);
     setResults([]);
     try {
@@ -65,20 +70,9 @@ export default function AddFriendScreen({ navigation }) {
         .map((d) => d.data())
         .filter((u) => u.uid !== user.uid); // exclude self
       setResults(found);
-      if (!found.length)
-        showDialog({
-          type: "info",
-          title: "No matching usernames",
-          message: `We couldn’t find anyone whose username starts with “${text}”. Check the spelling or try fewer letters.`,
-        });
+      setSearchStatus(snap.metadata.fromCache ? "cached" : "ready");
     } catch {
-      showDialog(
-        errorDialog(
-          "Couldn’t search for friends",
-          "Check your connection and try again.",
-          handleSearch,
-        ),
-      );
+      setSearchStatus("failed");
     } finally {
       setLoading(false);
     }
@@ -140,6 +134,7 @@ export default function AddFriendScreen({ navigation }) {
       });
 
       setSentIds((p) => [...p, toUser.uid]);
+      showToast("Request sent to @" + toUser.username, "success");
     } catch {
       showDialog(
         errorDialog(
@@ -159,7 +154,8 @@ export default function AddFriendScreen({ navigation }) {
       <View style={styles.navBar}>
         <TouchableOpacity
           onPress={() => navigation.goBack()}
-          style={{ width: 60 }}
+          accessibilityRole="button"
+          style={{ minWidth: 60, minHeight: 48, justifyContent: "center" }}
         >
           <Text style={styles.back}>← Back</Text>
         </TouchableOpacity>
@@ -180,6 +176,8 @@ export default function AddFriendScreen({ navigation }) {
           value={search}
           onChangeText={(value) => {
             setSearch(value);
+            setResults([]);
+            setSearchStatus("idle");
             setSearchError("");
           }}
           onSubmitEditing={handleSearch}
@@ -211,6 +209,14 @@ export default function AddFriendScreen({ navigation }) {
       {/* Results */}
       <FlatList
         keyboardShouldPersistTaps="handled"
+        ListHeaderComponent={
+          <LoadNotice
+            status={searchStatus}
+            subject="search results"
+            retry={handleSearch}
+            hasData={!!results.length}
+          />
+        }
         data={results}
         keyExtractor={(item) => item.uid}
         contentContainerStyle={styles.list}
@@ -226,7 +232,7 @@ export default function AddFriendScreen({ navigation }) {
                   username={item.username}
                   size={44}
                 />
-                <View>
+                <View style={{ flex: 1 }}>
                   <Text style={styles.rowName}>@{item.username}</Text>
                   {item.bio ? (
                     <Text style={styles.rowBio} numberOfLines={1}>
@@ -261,16 +267,18 @@ export default function AddFriendScreen({ navigation }) {
           );
         }}
         ListEmptyComponent={
-          !loading && search.length > 0 ? null : (
+          searchStatus === "ready" || searchStatus === "idle" ? (
             <View style={styles.hint}>
               <View style={styles.hintIcon}>
                 <AppIcon name="search" size={28} color={C.primary} />
               </View>
               <Text style={styles.hintText}>
-                Search for a friend by username
+                {searchStatus === "ready"
+                  ? "No matching usernames. Check the spelling or try fewer letters."
+                  : "Search for a friend by username"}
               </Text>
             </View>
-          )
+          ) : null
         }
       />
     </KeyboardAvoidingView>
@@ -312,6 +320,7 @@ const styles = StyleSheet.create({
     color: C.text,
   },
   searchBtn: {
+    minHeight: 48,
     backgroundColor: C.primary,
     paddingHorizontal: 16,
     borderRadius: 6,
@@ -342,9 +351,11 @@ const styles = StyleSheet.create({
   },
 
   addBtn: {
+    minHeight: 48,
+    justifyContent: "center",
     borderWidth: 1.8,
     borderColor: C.ink,
-    backgroundColor: C.accent,
+    backgroundColor: C.primary,
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: 6,
@@ -361,7 +372,7 @@ const styles = StyleSheet.create({
     fontFamily: Families.bold,
     color: C.surface,
   },
-  addBtnTextSent: { color: C.muted },
+  addBtnTextSent: { color: C.primaryDark },
 
   friendTag: {
     flexDirection: "row",

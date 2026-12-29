@@ -15,10 +15,11 @@ import {
 } from "@expo-google-fonts/plus-jakarta-sans";
 import { AuthProvider } from "./context/AuthContext";
 import { ToastProvider } from "./context/ToastContext";
+import OfflineBar from "./components/ui/OfflineBar";
 import AppNavigator from "./navigation/AppNavigator";
 
 export default function App() {
-  const [fontsLoaded] = useFonts({
+  const [fontsLoaded, fontError] = useFonts({
     "Syne-Bold": Syne_700Bold,
     "PlusJakartaSans-Regular": PlusJakartaSans_400Regular,
     "PlusJakartaSans-Medium": PlusJakartaSans_500Medium,
@@ -26,7 +27,7 @@ export default function App() {
     "PlusJakartaSans-Bold": PlusJakartaSans_700Bold,
   });
 
-  if (!fontsLoaded) {
+  if (!fontsLoaded && !fontError) {
     return (
       <View
         style={{
@@ -47,7 +48,10 @@ export default function App() {
         <DialogProvider>
           <AuthProvider>
             <StatusBar style="dark" />
-            <AppNavigator />
+            <View style={{ flex: 1 }}>
+              <AppNavigator />
+            </View>
+            <OfflineBar />
           </AuthProvider>
         </DialogProvider>
       </ToastProvider>

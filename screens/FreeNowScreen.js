@@ -18,7 +18,9 @@ import { doc, updateDoc } from "firebase/firestore";
 import { sendNudges } from "../firebase/plans";
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
-import { C, Typography, Families, Brutalist } from "../constants/theme";
+import { C, Families, Brutalist } from "../constants/theme";
+import LoadNotice from "../components/ui/LoadNotice";
+import AppButton from "../components/ui/AppButton";
 import Avatar from "../components/Avatar";
 import AppIcon from "../components/AppIcon";
 import { useToast } from "../context/ToastContext";
@@ -35,7 +37,8 @@ const randMsg = () => NUDGE_MSGS[Math.floor(Math.random() * NUDGE_MSGS.length)];
 export default function FreeNowScreen({ navigation }) {
   const { profile } = useAuth();
   const { showToast } = useToast();
-  const { friends, loading, failed, refresh, now, outgoing } = usePlans();
+  const { friends, statuses, refresh, now, outgoing } = usePlans();
+  const peopleStatus = statuses.people;
   const [status, setStatus] = useState(profile.freeStatus || "");
   const list = useRef(null);
   const [editing, setEditing] = useState(false);
@@ -43,13 +46,15 @@ export default function FreeNowScreen({ navigation }) {
     list.current?.scrollToOffset({ offset: 0, animated: false });
   }
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   const free = (person) => person.freeUntil > now;
   const eligible = friends.filter(free);
   const nudgedIds = (outgoing || [])
     .filter((n) => !n.read && n.createdAt?.toMillis?.() > now - 3600000)
     .map((n) => n.toUid);
   async function publish(hours) {
-    if (busy) return;
+    if (submitting.current) return;
+    submitting.current = true;
     Keyboard.dismiss();
     setBusy(true);
     try {
@@ -65,11 +70,13 @@ export default function FreeNowScreen({ navigation }) {
     } catch {
       showToast("Couldn't update availability", "error");
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
   async function nudge(ids) {
-    if (!ids.length || busy) return;
+    if (!ids.length || submitting.current) return;
+    submitting.current = true;
     setBusy(true);
     try {
       await sendNudges(db, profile, ids, randMsg());
@@ -82,6 +89,7 @@ export default function FreeNowScreen({ navigation }) {
     } catch {
       showToast("Couldn't send all nudges", "error");
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
@@ -99,18 +107,22 @@ export default function FreeNowScreen({ navigation }) {
     <KeyboardAvoidingView style={styles.root} behavior="padding">
       <View style={styles.header}>
         <View style={styles.headerTop}>
-          <View>
+          <View style={{ flex: 1 }}>
             <Text style={styles.title}>Free now</Text>
             <Text style={styles.subtitle}>Ask your friends to lepak</Text>
           </View>
           <View style={styles.headerActions}>
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Open inbox"
               style={styles.headerBtn}
               onPress={() => navigation.navigate("FriendRequests")}
             >
               <AppIcon name="mail" size={18} color={C.text} />
             </TouchableOpacity>
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Add friend"
               style={[styles.headerBtn, styles.headerBtnPrimary]}
               onPress={() => navigation.navigate("AddFriend")}
             >
@@ -191,15 +203,20 @@ export default function FreeNowScreen({ navigation }) {
                 {
                   marginHorizontal: 0,
                   marginVertical: 0,
-                  opacity: targets.length ? 1 : 0.65,
+                  opacity: targets.length && !busy ? 1 : 0.65,
                 },
               ]}
-              disabled={!targets.length || busy || loading || failed}
+              disabled={
+                !targets.length || busy || peopleStatus !== "ready" || !outgoing
+              }
               onPress={() => nudge(targets)}
             >
               <View style={{ flex: 1 }}>
                 <Text style={styles.broadcastTitle}>
-                  Jom everyone · {targets.length}
+                  Jom everyone
+                  {peopleStatus === "ready" && outgoing
+                    ? " · " + targets.length
+                    : ""}
                 </Text>
                 <Text style={styles.broadcastSub}>
                   Nudge available friends you haven't nudged recently
@@ -208,8 +225,21 @@ export default function FreeNowScreen({ navigation }) {
               <AppIcon name="send" color={C.sun} />
             </TouchableOpacity>
             <Text style={[styles.broadcastTitle, { color: C.ink }]}>
-              Free now · {eligible.length}
+              Free now{peopleStatus === "ready" ? " · " + eligible.length : ""}
             </Text>
+            <LoadNotice
+              status={peopleStatus}
+              subject="friends"
+              hasData={!!friends.length}
+              retry={refresh}
+            />
+            {!outgoing && (
+              <LoadNotice
+                status="failed"
+                subject="recent nudges"
+                retry={refresh}
+              />
+            )}
           </View>
         }
         data={[...friends].sort((a, b) => Number(free(b)) - Number(free(a)))}
@@ -240,7 +270,11 @@ export default function FreeNowScreen({ navigation }) {
               <TouchableOpacity
                 style={[styles.nudgeBtn, nudged && styles.nudgeBtnDone]}
                 onPress={() => nudge([item.uid])}
-                disabled={busy || nudged}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  (nudged ? "Nudge sent to " : "Nudge ") + item.username
+                }
+                disabled={busy || nudged || !outgoing}
               >
                 <Text
                   style={[
@@ -255,22 +289,17 @@ export default function FreeNowScreen({ navigation }) {
           );
         }}
         ListEmptyComponent={
-          failed ? (
-            <TouchableOpacity onPress={refresh}>
-              <Text>Friends unavailable. Tap to retry.</Text>
-            </TouchableOpacity>
-          ) : (
-            !loading && (
-              <View style={styles.empty}>
-                <View style={styles.emptyIcon}>
-                  <AppIcon name="users" size={30} color={C.primary} />
-                </View>
-                <Text style={styles.emptyTitle}>No friends yet</Text>
-                <Text style={styles.emptySub}>
-                  Tap the add friend button to find your geng.
-                </Text>
+          peopleStatus === "ready" && (
+            <View style={styles.empty}>
+              <View style={styles.emptyIcon}>
+                <AppIcon name="users" size={30} color={C.primary} />
               </View>
-            )
+              <Text style={styles.emptyTitle}>No friends yet</Text>
+              <AppButton
+                label="Add a friend"
+                onPress={() => navigation.navigate("AddFriend")}
+              />
+            </View>
           )
         }
       />
@@ -311,7 +340,9 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderRadius: 6,
     backgroundColor: C.surface,
-    minWidth: 42,
+    minWidth: 48,
+    minHeight: 48,
+    justifyContent: "center",
     alignItems: "center",
     ...Brutalist.btnShadow,
   },
@@ -320,7 +351,7 @@ const styles = StyleSheet.create({
   subtitle: {
     fontSize: 13,
     fontFamily: Families.regular,
-    color: C.muted,
+    color: C.primaryDark,
     marginTop: 2,
   },
 
@@ -358,7 +389,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
 
-  list: { paddingTop: 16, paddingHorizontal: 20, paddingBottom: 80 },
+  list: { paddingTop: 16, paddingHorizontal: 20, paddingBottom: 24 },
   row: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -372,11 +403,12 @@ const styles = StyleSheet.create({
   rowStatus: {
     fontSize: 12,
     fontFamily: Families.regular,
-    color: C.muted,
+    color: C.primaryDark,
     marginTop: 1,
   },
 
   nudgeBtn: {
+    minWidth: 48,
     minHeight: 48,
     justifyContent: "center",
     borderWidth: 1.8,
@@ -398,9 +430,9 @@ const styles = StyleSheet.create({
     fontFamily: Families.bold,
     color: C.surface,
   },
-  nudgeBtnTextDone: { color: C.muted },
+  nudgeBtnTextDone: { color: C.primaryDark },
 
-  empty: { alignItems: "center", paddingTop: 48, paddingHorizontal: 32 },
+  empty: { alignItems: "center", paddingTop: 12, gap: 12 },
   emptyIcon: {
     width: 64,
     height: 64,
@@ -418,19 +450,7 @@ const styles = StyleSheet.create({
     color: C.text,
     marginBottom: 6,
   },
-  emptySub: {
-    fontSize: 13,
-    fontFamily: Families.regular,
-    color: C.muted,
-    textAlign: "center",
-    lineHeight: 18,
-  },
-
   chatNote: {
-    position: "absolute",
-    bottom: 0,
-    left: 0,
-    right: 0,
     padding: 16,
     backgroundColor: C.surface,
     borderTopWidth: Brutalist.borderWidth,
@@ -439,7 +459,7 @@ const styles = StyleSheet.create({
   chatNoteText: {
     fontSize: 11,
     fontFamily: Families.regular,
-    color: C.muted,
+    color: C.primaryDark,
     textAlign: "center",
   },
 });

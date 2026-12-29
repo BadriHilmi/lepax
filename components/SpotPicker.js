@@ -13,8 +13,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Star, List, Map as MapIcon, Search } from "lucide-react-native";
 import { useAuth } from "../context/AuthContext";
 import MapPicker from "./MapPicker";
+import LoadNotice from "./ui/LoadNotice";
 import AppLoader from "./ui/AppLoader";
-import AppIcon from "./AppIcon";
 import { FieldError } from "./FormField";
 
 function distanceLabel(meters) {
@@ -127,13 +127,16 @@ export default function SpotPicker({
   );
   return (
     <View style={s.group}>
-      <View style={s.nameLine}>
-        <Text style={[s.heading, { flex: 1 }]}>Discover spots</Text>
+      <View style={[s.nameLine, { flexWrap: "wrap" }]}>
+        <Text style={[s.heading, { flexGrow: 1, flexBasis: 140 }]}>
+          Discover spots
+        </Text>
         {["List", "Map", "Saved"].map((label, i) => {
           const Icon = [List, MapIcon, Star][i];
           return (
             <TouchableOpacity
               key={label}
+              accessibilityRole="button"
               accessibilityLabel={label}
               accessibilityState={{ selected: view === label }}
               onPress={() => {
@@ -288,11 +291,11 @@ export default function SpotPicker({
       </View>
       {search && !result && <AppLoader label="Searching for places…" />}
       {result?.error && (
-        <TouchableOpacity onPress={() => start({ ...search })}>
-          <Text style={s.meta}>
-            Search unavailable. Tap to retry or drop a pin below.
-          </Text>
-        </TouchableOpacity>
+        <LoadNotice
+          status="failed"
+          subject="place suggestions"
+          retry={() => start({ ...search })}
+        />
       )}
       {result?.rows?.length === 0 && (
         <Text style={s.note}>
@@ -347,8 +350,8 @@ export default function SpotPicker({
 
 const s = StyleSheet.create({
   switch: {
-    width: 38,
-    height: 38,
+    width: 48,
+    height: 48,
     borderWidth: 1.5,
     borderRadius: 9,
     alignItems: "center",
@@ -374,14 +377,16 @@ const s = StyleSheet.create({
     color: C.ink,
   },
   button: {
-    width: 46,
-    minHeight: 46,
+    width: 48,
+    minHeight: 48,
     backgroundColor: C.primary,
     alignItems: "center",
     justifyContent: "center",
   },
   chips: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
   chip: {
+    minHeight: 48,
+    justifyContent: "center",
     paddingVertical: 9,
     paddingHorizontal: 12,
     borderRadius: 20,

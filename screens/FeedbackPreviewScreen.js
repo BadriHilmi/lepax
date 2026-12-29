@@ -9,6 +9,8 @@ import {
   Families,
   Typography,
 } from "../constants/theme";
+import PollEditor from "../components/PollEditor";
+import LoadNotice from "../components/ui/LoadNotice";
 import AppButton from "../components/ui/AppButton";
 import AppLoader from "../components/ui/AppLoader";
 import FeedbackBadge from "../components/ui/FeedbackBadge";
@@ -44,6 +46,9 @@ const samples = [
 export default function FeedbackPreviewScreen({ navigation }) {
   const { showDialog } = useDialog();
   const { showToast } = useToast();
+  const [poll, setPoll] = useState(null);
+  const [pollResult, setPollResult] = useState("");
+  const [retryStatus, setRetryStatus] = useState("failed");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [result, setResult] = useState("Try Cancel or Android Back first.");
@@ -83,6 +88,31 @@ export default function FeedbackPreviewScreen({ navigation }) {
         <Text style={s.body}>
           Development preview · No changes to your account or plans.
         </Text>
+        <View style={s.card}>
+          <Text style={s.title}>Practice polls</Text>
+          <Text style={s.body}>
+            Try a custom timer, change a date or discard a choice. Sample votes
+            stay on this screen.
+          </Text>
+          <View style={s.row}>
+            <AppButton
+              label="Activity"
+              style={s.choice}
+              onPress={() => setPoll("activityPoll")}
+            />
+            <AppButton
+              label="Date & time"
+              style={s.choice}
+              variant="secondary"
+              onPress={() => setPoll("datePoll")}
+            />
+          </View>
+          {!!pollResult && (
+            <Text accessibilityLiveRegion="polite" style={s.body}>
+              {pollResult}
+            </Text>
+          )}
+        </View>
         {samples.map(([type, title, message]) => (
           <View key={type} style={s.card}>
             <View style={s.row}>
@@ -157,9 +187,60 @@ export default function FeedbackPreviewScreen({ navigation }) {
             }}
           />
           <AppButton label="Disabled button" disabled />
+          <Text style={s.title}>Connection recovery</Text>
+          {retryStatus === "ready" ? (
+            <AppButton
+              label="Simulate an error"
+              variant="secondary"
+              onPress={() => setRetryStatus("failed")}
+            />
+          ) : (
+            <LoadNotice
+              subject="sample plans"
+              status={retryStatus}
+              retry={async () => {
+                setRetryStatus("loading");
+                await new Promise((resolve) => setTimeout(resolve, 900));
+                setRetryStatus("ready");
+                showToast("Sample plans loaded", "success");
+              }}
+            />
+          )}
         </View>
       </ScrollView>
+      {poll && (
+        <SamplePoll
+          topic={poll}
+          onClose={() => setPoll(null)}
+          onResult={setPollResult}
+        />
+      )}
     </SafeAreaView>
+  );
+}
+
+function SamplePoll({ topic, onClose, onResult }) {
+  const [plan] = useState(() => ({
+    mode: "online",
+    date: new Date(Date.now() + 86400000).toISOString(),
+  }));
+  const [busy, setBusy] = useState(false);
+  return (
+    <PollEditor
+      topic={topic}
+      plan={plan}
+      title={topic === "datePoll" ? "Date & time" : "Activity"}
+      busy={busy}
+      onClose={onClose}
+      onStart={async (options, hours) => {
+        setBusy(true);
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        onResult(
+          `Sample poll · ${options.length} choices · ${hours} ${hours === 1 ? "hour" : "hours"}`,
+        );
+        onClose();
+      }}
+    />
   );
 }
 

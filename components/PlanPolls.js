@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { View, Text, Pressable, StyleSheet } from "react-native";
 import {
   CalendarDays,
@@ -25,7 +25,7 @@ import { useToast } from "../context/ToastContext";
 import { destructiveAction } from "../utils/confirmations";
 import { planErrorDialog } from "../utils/feedback";
 import { db } from "../firebase/config";
-import { C, Families, Brutalist } from "../constants/theme";
+import { C, Families, Brutalist, Touch } from "../constants/theme";
 import PollEditor, { optionLabel } from "./PollEditor";
 
 export default function PlanPolls({ plan, uid, now: feedTime }) {
@@ -43,6 +43,7 @@ export default function PlanPolls({ plan, uid, now: feedTime }) {
   }, [ticking]);
   const [editor, setEditor] = useState(null);
   const [busy, setBusy] = useState(false);
+  const sending = useRef(false);
   const host = uid === plan.hostId;
   const upcoming = Date.parse(plan.date) > now;
   const online = plan.mode === "online";
@@ -60,11 +61,15 @@ export default function PlanPolls({ plan, uid, now: feedTime }) {
   const eligible = canVote(plan, uid);
   if (!active.length && !manage) return null;
   async function send(topic, action) {
-    if (busy) return;
+    if (sending.current) return;
+    sending.current = true;
     setBusy(true);
     try {
       await updatePoll(db, plan.id, uid, topic, action);
-      if (action.type === "start") setEditor(null);
+      if (action.type === "start") {
+        setEditor(null);
+        showToast("Poll started", "success");
+      }
       if (action.type === "confirm")
         showToast("Poll result confirmed", "success");
       if (action.type === "remove")
@@ -88,6 +93,7 @@ export default function PlanPolls({ plan, uid, now: feedTime }) {
         ),
       );
     } finally {
+      sending.current = false;
       setBusy(false);
     }
   }
@@ -195,7 +201,18 @@ export default function PlanPolls({ plan, uid, now: feedTime }) {
                 <View key={i} style={{ gap: 5 }}>
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityState={{ selected, disabled }}
+                    accessibilityLabel={[
+                      optionLabel(item),
+                      counts[i] + (counts[i] === 1 ? " vote" : " votes"),
+                      percent + "%",
+                      expired ? "Passed" : won ? "Winner" : null,
+                    ]
+                      .filter(Boolean)
+                      .join(", ")}
+                    accessibilityState={{
+                      selected: !!(selected || won),
+                      disabled: !!disabled,
+                    }}
                     disabled={disabled}
                     onPress={() =>
                       send(topic, {
@@ -208,7 +225,7 @@ export default function PlanPolls({ plan, uid, now: feedTime }) {
                       s.choice,
                       (selected || won) && {
                         borderColor: C.primary,
-                        backgroundColor: "#DDF1E7",
+                        backgroundColor: C.mint,
                       },
                     ]}
                   >
@@ -244,6 +261,11 @@ export default function PlanPolls({ plan, uid, now: feedTime }) {
                     <Pressable
                       disabled={busy}
                       accessibilityRole="button"
+                      accessibilityLabel={
+                        (leaders.length > 1
+                          ? "Break tie, choose "
+                          : "Confirm winner, ") + optionLabel(item)
+                      }
                       onPress={() => confirm(topic, poll, i)}
                       style={s.confirm}
                     >
@@ -262,10 +284,13 @@ export default function PlanPolls({ plan, uid, now: feedTime }) {
               <Pressable
                 disabled={busy}
                 accessibilityRole="button"
+                accessibilityLabel={
+                  (open ? "Cancel poll, " : "Clear result, ") + name
+                }
                 onPress={() => remove(topic, poll)}
-                style={{ alignSelf: "flex-start", paddingVertical: 8 }}
+                style={[Touch.action, { alignSelf: "flex-start" }]}
               >
-                <Text style={[s.meta, { color: "#9A4024" }]}>
+                <Text style={[s.meta, { color: C.errorText }]}>
                   {open ? "Cancel poll" : "Clear result"}
                 </Text>
               </Pressable>
@@ -287,6 +312,7 @@ export default function PlanPolls({ plan, uid, now: feedTime }) {
                 key={k}
                 style={s.chip}
                 disabled={busy}
+                accessibilityLabel={"Start a poll, " + definitions[k].name}
                 onPress={() => setEditor(k)}
               >
                 <Plus size={15} color={C.ink} />
@@ -329,16 +355,33 @@ const s = StyleSheet.create({
     paddingTop: 12,
     gap: 9,
   },
-  title: { fontFamily: Families.display, fontSize: 20, color: C.ink },
+  title: {
+    flexShrink: 1,
+    fontFamily: Families.display,
+    fontSize: 20,
+    color: C.ink,
+  },
   note: {
     fontFamily: Families.medium,
     fontSize: 13,
     color: C.primaryDark,
     lineHeight: 19,
   },
-  label: { fontFamily: Families.bold, color: C.ink, fontSize: 14 },
-  meta: { fontFamily: Families.bold, color: C.primaryDark, fontSize: 13 },
+  label: {
+    flexShrink: 1,
+    fontFamily: Families.bold,
+    color: C.ink,
+    fontSize: 14,
+  },
+  meta: {
+    flexShrink: 1,
+    fontFamily: Families.bold,
+    color: C.primaryDark,
+    fontSize: 13,
+  },
   chip: {
+    ...Touch.action,
+    maxWidth: "100%",
     backgroundColor: C.sun,
     flexDirection: "row",
     alignItems: "center",
@@ -349,6 +392,7 @@ const s = StyleSheet.create({
     borderColor: C.ink,
   },
   choice: {
+    ...Touch.action,
     backgroundColor: C.surface,
     borderWidth: 2,
     borderColor: C.sand,
@@ -363,9 +407,10 @@ const s = StyleSheet.create({
     overflow: "hidden",
   },
   confirm: {
+    ...Touch.action,
     alignSelf: "flex-end",
     padding: 10,
-    backgroundColor: "#DDF1E7",
+    backgroundColor: C.mint,
     borderRadius: 10,
   },
 });

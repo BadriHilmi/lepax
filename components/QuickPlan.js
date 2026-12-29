@@ -9,7 +9,7 @@ import {
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Sparkles, ChevronDown, ChevronUp } from "lucide-react-native";
-import { C, Families } from "../constants/theme";
+import { C, Touch, Families } from "../constants/theme";
 import { parseQuickPlan } from "../utils/quickPlan";
 import { useDialog } from "../context/DialogContext";
 import { destructiveAction } from "../utils/confirmations";
@@ -125,6 +125,8 @@ export default function QuickPlan({
             <Text style={s.body}>Try</Text>
             {examples.map(([label, value]) => (
               <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel={label + " example"}
                 key={label}
                 style={s.chip}
                 onPress={() => loadExample(value)}
@@ -177,7 +179,11 @@ export default function QuickPlan({
                   {note}
                 </Text>
               ))}
-              <TouchableOpacity style={s.button} onPress={() => onApply(plan)}>
+              <TouchableOpacity
+                accessibilityRole="button"
+                style={s.button}
+                onPress={() => onApply(plan)}
+              >
                 <Text style={s.cta}>Use details & review</Text>
               </TouchableOpacity>
             </View>
@@ -191,7 +197,7 @@ export default function QuickPlan({
 }
 const s = StyleSheet.create({
   card: {
-    backgroundColor: "#DDF1E7",
+    backgroundColor: C.mint,
     borderRadius: 18,
     borderColor: C.ink,
     borderWidth: 2,
@@ -199,7 +205,12 @@ const s = StyleSheet.create({
     gap: 12,
     marginBottom: 20,
   },
-  header: { flexDirection: "row", alignItems: "center", gap: 10 },
+  header: {
+    minHeight: 48,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
   row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
   title: { color: C.ink, fontFamily: Families.bold, fontSize: 17 },
   body: {
@@ -223,6 +234,8 @@ const s = StyleSheet.create({
     textAlignVertical: "top",
   },
   chip: {
+    ...Touch.action,
+    alignItems: "center",
     backgroundColor: C.surfaceWarm,
     borderColor: C.ink,
     borderWidth: 1,
@@ -231,6 +244,7 @@ const s = StyleSheet.create({
     paddingVertical: 8,
   },
   button: {
+    ...Touch.action,
     backgroundColor: C.primary,
     borderRadius: 12,
     alignItems: "center",
@@ -243,5 +257,5 @@ const s = StyleSheet.create({
     borderRadius: 12,
     padding: 12,
   },
-  note: { color: "#90411D", fontFamily: Families.semibold, fontSize: 13 },
+  note: { color: C.errorText, fontFamily: Families.semibold, fontSize: 13 },
 });

@@ -6,18 +6,13 @@
 //   npx expo install react-native-webview expo-location
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  View,
-  Text,
-  StyleSheet,
-  TouchableOpacity,
-  Platform,
-} from "react-native";
+import { View, StyleSheet, TouchableOpacity } from "react-native";
 import { LocateFixed, Maximize2, Minimize2 } from "lucide-react-native";
 import { WebView } from "react-native-webview";
 import AppLoader from "./ui/AppLoader";
-import * as Location from "expo-location";
-import { C, Typography, Spacing, BorderRadius } from "../constants/theme";
+import useLocationAccess from "./useLocationAccess";
+import LoadNotice from "./ui/LoadNotice";
+import { C, Spacing, BorderRadius } from "../constants/theme";
 
 // ─── Default region (KL) ──────────────────────────────────────────────────────
 const DEFAULT_LAT = 3.139;
@@ -74,6 +69,7 @@ function buildMapHTML({
 
   <script>
     (function () {
+      if (!window.L) { postMessage({type:"mapError"}); return; }
       var map = L.map("map", {
         zoomControl: true,
         attributionControl: true
@@ -278,8 +274,10 @@ export default function MapPicker({
   const [large, setLarge] = useState(false);
   const [mapReady, setMapReady] = useState(false);
 
-  const [loadingLoc, setLoadingLoc] = useState(false);
-  const [userCoord, setUserCoord] = useState(null);
+  const { coords: userCoord, control: locationControl } =
+    useLocationAccess(showUserLoc);
+  const [mapFailed, setMapFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [pickedCoord, setPickedCoord] = useState(initialCoord);
 
   // Keep local picked coord in sync when parent changes it
@@ -288,37 +286,8 @@ export default function MapPicker({
   }, [initialCoord]);
 
   useEffect(() => {
-    if (showUserLoc) {
-      fetchUserLocation();
-    }
-  }, [showUserLoc]);
-
-  const fetchUserLocation = async () => {
-    setLoadingLoc(true);
-
-    try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== "granted") {
-        return;
-      }
-
-      const loc = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
-      });
-
-      const nextUserCoord = {
-        latitude: loc.coords.latitude,
-        longitude: loc.coords.longitude,
-      };
-
-      setUserCoord(nextUserCoord);
-      onUserLocation?.(nextUserCoord);
-    } catch (err) {
-      console.error("Location error:", err);
-    } finally {
-      setLoadingLoc(false);
-    }
-  };
+    if (showUserLoc) onUserLocation?.(userCoord);
+  }, [showUserLoc, userCoord, onUserLocation]);
 
   // Always prefer the actively picked coord over the original initialCoord
   const effectiveCoord = pickedCoord ?? initialCoord ?? null;
@@ -351,6 +320,12 @@ export default function MapPicker({
 
   const source = useMemo(() => ({ html }), [html]);
 
+  useEffect(() => {
+    if (mapReady || mapFailed) return;
+    const timer = setTimeout(() => setMapFailed(true), 15000);
+    return () => clearTimeout(timer);
+  }, [mapReady, mapFailed, source, attempt]);
+
   const injectSafe = (js) => {
     if (!webViewRef.current || !mapReady) return;
     webViewRef.current.injectJavaScript(`${js}\ntrue;`);
@@ -364,7 +339,12 @@ export default function MapPicker({
         onResult?.(results[data.index]);
         return;
       }
+      if (data?.type === "mapError") {
+        setMapFailed(true);
+        return;
+      }
       if (data?.type === "ready") {
+        setMapFailed(false);
         setMapReady(true);
         return;
       }
@@ -456,74 +436,84 @@ export default function MapPicker({
   }, [userCoord?.latitude, userCoord?.longitude]);
 
   return (
-    <View style={[styles.container, { height: large ? 415 : height }, style]}>
-      <WebView
-        ref={webViewRef}
-        originWhitelist={["*"]}
-        source={source}
-        onLoadStart={() => setMapReady(false)}
-        onMessage={handleMessage}
-        scrollEnabled={false}
-        style={styles.webview}
-        javaScriptEnabled
-        domStorageEnabled
-        startInLoadingState
-        onError={(event) => {
-          console.error("WebView error:", event.nativeEvent);
-        }}
-        onHttpError={(event) => {
-          console.error("WebView HTTP error:", event.nativeEvent);
-        }}
-        renderLoading={() => (
-          <View style={styles.loading}>
-            <AppLoader size="large" label="Loading map…" />
+    <>
+      {locationControl}
+      <View style={[styles.container, { height: large ? 415 : height }, style]}>
+        <WebView
+          key={attempt}
+          ref={webViewRef}
+          originWhitelist={["*"]}
+          source={source}
+          onLoadStart={() => setMapReady(false)}
+          onMessage={handleMessage}
+          scrollEnabled={false}
+          style={styles.webview}
+          javaScriptEnabled
+          domStorageEnabled
+          startInLoadingState
+          onError={() => setMapFailed(true)}
+          renderError={() => null}
+          renderLoading={() => (
+            <View style={styles.loading}>
+              <AppLoader size="large" label="Loading map…" />
+            </View>
+          )}
+        />
+
+        <View style={{ position: "absolute", right: 12, top: 12, gap: 10 }}>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={large ? "Shrink map" : "Expand map"}
+            style={styles.control}
+            onPress={() => setLarge((v) => !v)}
+          >
+            {large ? (
+              <Minimize2 color={C.ink} size={18} />
+            ) : (
+              <Maximize2 color={C.ink} size={18} />
+            )}
+          </TouchableOpacity>
+          {!!(effectiveCoord || userCoord) && (
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Recenter map"
+              style={styles.control}
+              onPress={() => {
+                const point = effectiveCoord || userCoord;
+                injectSafe(
+                  "window.__LEPAX_MAP__.setView(" +
+                    JSON.stringify([point.latitude, point.longitude]) +
+                    ",16);",
+                );
+              }}
+            >
+              <LocateFixed color={C.primaryDark} size={20} />
+            </TouchableOpacity>
+          )}
+        </View>
+        {mapFailed && (
+          <View style={[styles.loading, { padding: Spacing.md }]}>
+            <LoadNotice
+              status="failed"
+              subject="the map"
+              retry={() => {
+                setMapReady(false);
+                setMapFailed(false);
+                setAttempt((n) => n + 1);
+              }}
+            />
           </View>
         )}
-      />
-
-      <View style={{ position: "absolute", right: 12, top: 12, gap: 10 }}>
-        <TouchableOpacity
-          accessibilityLabel={large ? "Shrink map" : "Expand map"}
-          style={styles.control}
-          onPress={() => setLarge((v) => !v)}
-        >
-          {large ? (
-            <Minimize2 color={C.ink} size={18} />
-          ) : (
-            <Maximize2 color={C.ink} size={18} />
-          )}
-        </TouchableOpacity>
-        {!!(effectiveCoord || userCoord) && (
-          <TouchableOpacity
-            accessibilityLabel="Recenter map"
-            style={styles.control}
-            onPress={() => {
-              const point = effectiveCoord || userCoord;
-              injectSafe(
-                "window.__LEPAX_MAP__.setView(" +
-                  JSON.stringify([point.latitude, point.longitude]) +
-                  ",16);",
-              );
-            }}
-          >
-            <LocateFixed color={C.primaryDark} size={20} />
-          </TouchableOpacity>
-        )}
       </View>
-      {loadingLoc && (
-        <View style={styles.locBadge}>
-          <Text style={styles.locBadgeText}>Getting your location...</Text>
-        </View>
-      )}
-    </View>
+    </>
   );
 }
 
 // ─── Styles ───────────────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
   control: {
-    width: 40,
-    height: 40,
+    width: 48,
+    height: 48,
     borderWidth: 2,
     borderColor: C.ink,
     borderRadius: 10,
@@ -547,20 +537,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
     backgroundColor: C.sand,
-  },
-  locBadge: {
-    position: "absolute",
-    bottom: 12,
-    right: 12,
-    backgroundColor: C.surface,
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: Spacing.xs,
-    borderRadius: BorderRadius.md,
-    borderWidth: 1,
-    borderColor: C.border,
-  },
-  locBadgeText: {
-    fontSize: Typography.xs,
-    color: C.text,
   },
 });

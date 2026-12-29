@@ -1,3 +1,4 @@
+import LoadNotice from "./ui/LoadNotice";
 import { View, Text, Pressable, StyleSheet } from "react-native";
 import { doc, updateDoc } from "firebase/firestore";
 import { Bell, Monitor, MapPin } from "lucide-react-native";
@@ -10,7 +11,8 @@ import { errorDialog } from "../utils/feedback";
 import { C, Families, Brutalist } from "../constants/theme";
 
 export default function Inbox({ navigation }) {
-  const { lists, nudges, outgoing, friends, refresh, now } = usePlans();
+  const { statuses, lists, nudges, outgoing, friends, refresh, now } =
+    usePlans();
   const { user } = useAuth();
   const { showDialog } = useDialog();
   const invitations = lists.invited.filter(
@@ -41,6 +43,12 @@ export default function Inbox({ navigation }) {
   }
   return (
     <View style={{ gap: 14, paddingBottom: 20 }}>
+      <LoadNotice
+        status={statuses.Invited}
+        subject="invitations"
+        hasData={!!invitations.length}
+        retry={refresh}
+      />
       {!!invitations.length && <Text style={s.heading}>Plan invitations</Text>}
       {invitations.map((p) => (
         <Pressable
@@ -70,9 +78,7 @@ export default function Inbox({ navigation }) {
         </Pressable>
       ))}
       {(!nudges || !outgoing) && (
-        <Pressable onPress={refresh}>
-          <Text style={s.body}>Nudges unavailable. Tap to retry.</Text>
-        </Pressable>
+        <LoadNotice status="failed" subject="nudges" retry={refresh} />
       )}
       {!!(incoming.length + accepted.length + replies.length) && (
         <Text style={s.heading}>Nudges</Text>
@@ -173,6 +179,8 @@ const s = StyleSheet.create({
     ...Brutalist.btnShadow,
   },
   button: {
+    minHeight: 48,
+    justifyContent: "center",
     backgroundColor: C.sun,
     padding: 12,
     borderRadius: 8,

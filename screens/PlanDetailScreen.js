@@ -1,15 +1,14 @@
 // screens/PlanDetailScreen.js
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   View,
   Text,
   ScrollView,
   TouchableOpacity,
   StyleSheet,
-  Platform,
+  useWindowDimensions,
   Linking,
   Share,
-  StatusBar,
 } from "react-native";
 import {
   doc,
@@ -28,11 +27,14 @@ import PlanPolls from "../components/PlanPolls";
 import { usePlans } from "../context/PlansContext";
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
-import { C, Typography, Families, Brutalist } from "../constants/theme";
+import { C, Families, Brutalist } from "../constants/theme";
 import VibeTag from "../components/VibeTag";
 import Avatar from "../components/Avatar";
 import { useDialog } from "../context/DialogContext";
 import { deletePlanConfirmation } from "../utils/confirmations";
+import LoadNotice from "../components/ui/LoadNotice";
+import AppButton from "../components/ui/AppButton";
+import { documentState } from "../utils/loadState";
 import AppLoader from "../components/ui/AppLoader";
 import ScaleButton from "../components/ScaleButton";
 import MapPicker from "../components/MapPicker";
@@ -44,27 +46,30 @@ export default function PlanDetailScreen({ route, navigation }) {
   const { user } = useAuth();
   const { showToast } = useToast();
   const [plan, setPlan] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [joining, setJoining] = useState(false);
+  const [status, setStatus] = useState("loading");
+  const [pendingChoice, setPendingChoice] = useState(null);
+  const rsvpLock = useRef(false);
+  const { width, fontScale } = useWindowDimensions();
+  const compact = width / fontScale < 265;
   const { showDialog } = useDialog();
   const [retry, setRetry] = useState(0);
-  const [failed, setFailed] = useState(false);
+  const [peopleStatus, setPeopleStatus] = useState("loading");
+  const [peopleRetry, setPeopleRetry] = useState(0);
   const [people, setPeople] = useState([]);
   const { now } = usePlans();
   const insets = useSafeAreaInsets();
 
   useEffect(() => {
-    setLoading(true);
-    setFailed(false);
+    setStatus("loading");
     return onSnapshot(
       doc(db, "plans", planId),
+      { includeMetadataChanges: true },
       (snap) => {
         setPlan(snap.exists() ? { ...snap.data(), id: snap.id } : null);
-        setLoading(false);
+        setStatus(documentState(snap.exists(), snap.metadata.fromCache));
       },
       () => {
-        setFailed(true);
-        setLoading(false);
+        setStatus("failed");
       },
     );
   }, [planId, retry]);
@@ -75,22 +80,27 @@ export default function PlanDetailScreen({ route, navigation }) {
   ]);
   useEffect(() => {
     let active = true;
+    setPeopleStatus("loading");
+    setPeople([]);
     Promise.all(
       chunks(JSON.parse(attendeeIds)).map((ids) =>
         getDocs(query(collection(db, "users"), where("uid", "in", ids))),
       ),
     )
       .then((snaps) => {
-        if (active)
-          setPeople(snaps.flatMap((snap) => snap.docs.map((d) => d.data())));
+        if (!active) return;
+        setPeopleStatus(
+          snaps.some((s) => s.metadata.fromCache) ? "cached" : "ready",
+        );
+        setPeople(snaps.flatMap((snap) => snap.docs.map((d) => d.data())));
       })
       .catch(() => {
-        if (active) setPeople([]);
+        if (active) setPeopleStatus("failed");
       });
     return () => {
       active = false;
     };
-  }, [attendeeIds]);
+  }, [attendeeIds, peopleRetry]);
 
   function handleDelete() {
     showDialog(
@@ -102,8 +112,9 @@ export default function PlanDetailScreen({ route, navigation }) {
     );
   }
   async function respond(choice) {
-    if (joining) return;
-    setJoining(true);
+    if (rsvpLock.current) return;
+    rsvpLock.current = true;
+    setPendingChoice(choice);
     try {
       await rsvp(db, planId, user.uid, choice);
       showToast(
@@ -117,7 +128,8 @@ export default function PlanDetailScreen({ route, navigation }) {
     } catch (e) {
       showToast(e.code ? "Couldn't update your RSVP." : e.message, "error");
     } finally {
-      setJoining(false);
+      rsvpLock.current = false;
+      setPendingChoice(null);
     }
   }
   async function open(url) {
@@ -127,33 +139,29 @@ export default function PlanDetailScreen({ route, navigation }) {
       showToast("Couldn't open the link.", "error");
     }
   }
-  if (loading)
+  if (status === "loading")
     return (
       <View style={styles.center}>
         <AppLoader size="large" label="Loading plan…" />
       </View>
     );
-  if (!plan || failed)
+  if (!plan || status === "failed")
     return (
       <View style={styles.center}>
-        <Text>
-          {failed
-            ? "Couldn't load the plan."
-            : "This plan is no longer available."}
-        </Text>
-        <TouchableOpacity
-          style={{ padding: 16 }}
-          onPress={() =>
-            failed ? setRetry((r) => r + 1) : navigation.goBack()
-          }
-        >
-          <Text style={styles.back}>{failed ? "Retry" : "Go back"}</Text>
-        </TouchableOpacity>
-        {failed && (
-          <TouchableOpacity onPress={() => navigation.goBack()}>
-            <Text style={styles.back}>Go back</Text>
-          </TouchableOpacity>
+        {status === "missing" ? (
+          <Text style={styles.navTitle}>This plan is no longer available.</Text>
+        ) : (
+          <LoadNotice
+            status={status}
+            subject="this plan"
+            retry={() => setRetry((r) => r + 1)}
+          />
         )}
+        <AppButton
+          variant="secondary"
+          label="Go back"
+          onPress={() => navigation.goBack()}
+        />
       </View>
     );
   const isJoined = plan.joinedBy?.includes(user.uid);
@@ -201,10 +209,11 @@ export default function PlanDetailScreen({ route, navigation }) {
   return (
     <View style={styles.root}>
       {/* Nav bar */}
-      <View style={styles.navBar}>
+      <View style={[styles.navBar, { paddingTop: insets.top + 4 }]}>
         <TouchableOpacity
           onPress={() => navigation.goBack()}
-          style={{ width: 60 }}
+          accessibilityRole="button"
+          style={{ minWidth: 60, minHeight: 48, justifyContent: "center" }}
         >
           <Text style={styles.back}>← Back</Text>
         </TouchableOpacity>
@@ -212,7 +221,13 @@ export default function PlanDetailScreen({ route, navigation }) {
         {isHost ? (
           <TouchableOpacity
             onPress={handleDelete}
-            style={{ width: 60, alignItems: "flex-end" }}
+            accessibilityRole="button"
+            style={{
+              minWidth: 60,
+              minHeight: 48,
+              justifyContent: "center",
+              alignItems: "flex-end",
+            }}
           >
             <Text style={styles.cancelText}>
               {plan.date ? "Cancel" : "Delete"}
@@ -225,7 +240,11 @@ export default function PlanDetailScreen({ route, navigation }) {
 
       {/* Scrollable content */}
       <ScrollView
-        contentContainerStyle={styles.content}
+        style={{ flex: 1 }}
+        contentContainerStyle={[
+          styles.content,
+          !isHost && !upcoming && { paddingBottom: insets.bottom + 20 },
+        ]}
         showsVerticalScrollIndicator={false}
       >
         {/* Title + host */}
@@ -243,7 +262,7 @@ export default function PlanDetailScreen({ route, navigation }) {
               username={plan.hostUsername}
               size={32}
             />
-            <View>
+            <View style={{ flex: 1 }}>
               <Text style={styles.hostName}>@{plan.hostUsername}</Text>
               {plan.forkedFrom && (
                 <Text style={styles.forkedFrom}>
@@ -315,6 +334,7 @@ export default function PlanDetailScreen({ route, navigation }) {
             </Text>
             {plan.link && linkOK(plan.link) ? (
               <TouchableOpacity
+                accessibilityRole="button"
                 style={styles.forkBtn}
                 onPress={() =>
                   showDialog({
@@ -355,6 +375,7 @@ export default function PlanDetailScreen({ route, navigation }) {
               )}
               <View style={styles.vibesRow}>
                 <TouchableOpacity
+                  accessibilityRole="button"
                   style={styles.forkBtn}
                   onPress={() =>
                     open(
@@ -366,6 +387,7 @@ export default function PlanDetailScreen({ route, navigation }) {
                   <Text style={styles.forkBtnText}>Google Maps ↗</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
+                  accessibilityRole="button"
                   style={styles.forkBtn}
                   onPress={() =>
                     open(
@@ -386,6 +408,19 @@ export default function PlanDetailScreen({ route, navigation }) {
         {!!plan.date && (
           <View style={styles.section}>
             <Text style={styles.sectionLabel}>Who's in</Text>
+            <LoadNotice
+              status={peopleStatus}
+              subject="guests"
+              hasData={!!people.length}
+              retry={() => setPeopleRetry((r) => r + 1)}
+            />
+            {peopleStatus === "ready" && !people.length && (
+              <Text style={styles.hostName}>
+                {attendeeIds === "[]"
+                  ? "No RSVPs yet."
+                  : "Guest profiles unavailable."}
+              </Text>
+            )}
             <View style={styles.vibesRow}>
               {people.map((person) => (
                 <View key={person.uid} style={styles.hostRow}>
@@ -402,10 +437,15 @@ export default function PlanDetailScreen({ route, navigation }) {
               ))}
             </View>
             <View style={styles.vibesRow}>
-              <TouchableOpacity style={styles.forkBtn} onPress={share}>
+              <TouchableOpacity
+                accessibilityRole="button"
+                style={styles.forkBtn}
+                onPress={share}
+              >
                 <Text style={styles.forkBtnText}>Share details</Text>
               </TouchableOpacity>
               <TouchableOpacity
+                accessibilityRole="button"
                 style={styles.forkBtn}
                 onPress={() => editor(true)}
               >
@@ -467,6 +507,7 @@ export default function PlanDetailScreen({ route, navigation }) {
           style={[
             styles.actionBar,
             { paddingBottom: Math.max(14, insets.bottom) },
+            compact && { paddingHorizontal: 10, gap: 6 },
           ]}
         >
           {isHost ? (
@@ -482,10 +523,21 @@ export default function PlanDetailScreen({ route, navigation }) {
                 plan.maybeBy?.includes(user.uid),
                 plan.declinedBy?.includes(user.uid),
               ][i];
+              const label = [
+                full && !isJoined ? "Full" : "Going",
+                "Maybe",
+                "Can't go",
+              ][i];
+              const pending = pendingChoice === choice;
               return (
                 <ScaleButton
                   key={choice}
-                  disabled={joining || active || (full && choice === "going")}
+                  accessibilityLabel={pending ? "Saving RSVP, " + label : label}
+                  selected={!!active}
+                  busy={pending}
+                  disabled={
+                    !!pendingChoice || !!active || (full && choice === "going")
+                  }
                   style={[
                     styles.joinBtn,
                     {
@@ -495,15 +547,22 @@ export default function PlanDetailScreen({ route, navigation }) {
                   ]}
                   onPress={() => respond(choice)}
                 >
-                  <Text
-                    style={[
-                      styles.joinBtnText,
-                      { color: active ? C.surface : C.ink, fontSize: 13 },
-                    ]}
-                  >
-                    {[full ? "Full" : "Going", "Maybe", "Can't go"][i]}
-                    {active ? " ✓" : ""}
-                  </Text>
+                  {pending ? (
+                    <AppLoader
+                      color={C.primaryDark}
+                      accessibilityLabel="Saving RSVP"
+                    />
+                  ) : (
+                    <Text
+                      style={[
+                        styles.joinBtnText,
+                        { color: active ? C.surface : C.ink, fontSize: 13 },
+                      ]}
+                    >
+                      {label}
+                      {active ? " ✓" : ""}
+                    </Text>
+                  )}
                 </ScaleButton>
               );
             })
@@ -516,13 +575,22 @@ export default function PlanDetailScreen({ route, navigation }) {
 
 // ── Helper ────────────────────────────────────────────────────────────────────
 function DetailRow({ icon, label, value }) {
+  const { width, fontScale } = useWindowDimensions();
+  const stack = width / fontScale < 275;
   return (
-    <View style={styles.detailRow}>
+    <View style={[styles.detailRow, stack && { flexWrap: "wrap" }]}>
       <View style={styles.detailIcon}>
         <AppIcon name={icon} size={17} color={C.primary} />
       </View>
       <Text style={styles.detailLabel}>{label}</Text>
-      <Text style={styles.detailValue}>{String(value)}</Text>
+      <Text
+        style={[
+          styles.detailValue,
+          stack && { flexBasis: "100%", textAlign: "left" },
+        ]}
+      >
+        {String(value)}
+      </Text>
     </View>
   );
 }
@@ -531,6 +599,8 @@ function DetailRow({ icon, label, value }) {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.bg },
   center: {
+    padding: 20,
+    gap: 16,
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
@@ -542,21 +612,25 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: 20,
-    paddingTop:
-      Platform.OS === "ios" ? 56 : (StatusBar.currentHeight || 0) + 12,
-    paddingBottom: 12,
+    paddingBottom: 4,
     borderBottomWidth: Brutalist.borderWidth,
     borderColor: Brutalist.borderColor,
   },
   back: { fontSize: 14, color: C.primary, fontFamily: Families.bold },
   cancelText: {
     fontSize: 14,
-    color: C.danger,
+    color: C.errorText,
     fontFamily: Families.bold,
   },
-  navTitle: { fontSize: 16, fontFamily: Families.display, color: C.text },
+  navTitle: {
+    flexShrink: 1,
+    textAlign: "center",
+    fontSize: 16,
+    fontFamily: Families.display,
+    color: C.text,
+  },
 
-  content: { padding: 20, paddingBottom: 120, gap: 24 },
+  content: { padding: 20, gap: 24 },
 
   section: { gap: 10 },
   sectionLabel: {
@@ -574,7 +648,12 @@ const styles = StyleSheet.create({
     lineHeight: 28,
   },
   hostRow: { flexDirection: "row", alignItems: "center", gap: 10 },
-  hostName: { fontSize: 14, fontFamily: Families.bold, color: C.primary },
+  hostName: {
+    flexShrink: 1,
+    fontSize: 14,
+    fontFamily: Families.bold,
+    color: C.primary,
+  },
   forkedFrom: {
     fontSize: 11,
     fontFamily: Families.regular,
@@ -639,7 +718,7 @@ const styles = StyleSheet.create({
   timelineBody: { flex: 1, paddingBottom: 20 },
   timeTime: {
     fontSize: 11,
-    color: C.accent,
+    color: C.errorText,
     fontFamily: Families.bold,
     marginBottom: 2,
   },
@@ -654,22 +733,25 @@ const styles = StyleSheet.create({
     gap: 4,
     marginTop: 3,
   },
-  timeLoc: { fontSize: 12, fontFamily: Families.medium, color: C.muted },
+  timeLoc: {
+    flexShrink: 1,
+    fontSize: 12,
+    fontFamily: Families.medium,
+    color: C.muted,
+  },
 
   actionBar: {
-    position: "absolute",
-    bottom: 0,
-    left: 0,
-    right: 0,
     flexDirection: "row",
     gap: 10,
     padding: 20,
-    paddingBottom: Platform.OS === "ios" ? 36 : 20,
+    paddingTop: 12,
     backgroundColor: C.surface,
     borderTopWidth: Brutalist.borderWidth,
     borderColor: Brutalist.borderColor,
   },
   joinBtn: {
+    minHeight: 48,
+    justifyContent: "center",
     flex: 1,
     backgroundColor: C.primary,
     padding: 15,
@@ -679,9 +761,15 @@ const styles = StyleSheet.create({
     ...Brutalist.btnShadow,
     alignItems: "center",
   },
-  joinBtnActive: { backgroundColor: "#5A7A4A" },
-  joinBtnText: { color: C.surface, fontFamily: Families.bold, fontSize: 15 },
+  joinBtnText: {
+    textAlign: "center",
+    color: C.surface,
+    fontFamily: Families.bold,
+    fontSize: 15,
+  },
   forkBtn: {
+    minHeight: 48,
+    maxWidth: "100%",
     backgroundColor: C.surfaceWarm,
     borderWidth: Brutalist.borderWidth,
     borderColor: Brutalist.borderColor,
@@ -693,19 +781,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   forkBtnContent: { flexDirection: "row", alignItems: "center", gap: 6 },
-  forkBtnText: { color: C.text, fontFamily: Families.bold, fontSize: 15 },
-  cancelPlanBtn: {
-    flex: 1,
-    backgroundColor: C.surfaceWarm,
-    borderWidth: Brutalist.borderWidth,
-    borderColor: C.danger,
-    padding: 15,
-    borderRadius: 8,
-    ...Brutalist.btnShadow,
-    alignItems: "center",
-  },
-  cancelPlanBtnText: {
-    color: C.danger,
+  forkBtnText: {
+    textAlign: "center",
+    color: C.text,
     fontFamily: Families.bold,
     fontSize: 15,
   },

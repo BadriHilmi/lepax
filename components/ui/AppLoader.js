@@ -1,12 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import {
-  AccessibilityInfo,
-  Animated,
-  Easing,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import useReducedMotion from "../useReducedMotion";
+import { useEffect, useRef } from "react";
+import { Animated, Easing, StyleSheet, Text, View } from "react-native";
 import { C, Families, Spacing, Typography } from "../../constants/theme";
 import Hourglass from "./Hourglass";
 
@@ -16,22 +10,7 @@ export default function AppLoader({
   label,
   accessibilityLabel = label || "Loading",
 }) {
-  const [reduced, setReduced] = useState(true);
-  useEffect(() => {
-    let active = true;
-    function motion(value) {
-      if (active) setReduced(value);
-    }
-    AccessibilityInfo.isReduceMotionEnabled().then(motion, () => motion(false));
-    const listener = AccessibilityInfo.addEventListener(
-      "reduceMotionChanged",
-      motion,
-    );
-    return () => {
-      active = false;
-      listener.remove();
-    };
-  }, []);
+  const reduced = useReducedMotion();
   return (
     <View
       style={s.wrap}

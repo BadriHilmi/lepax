@@ -18,6 +18,28 @@ Lepax fixes the coordination gap between *wanting to hang out* and *actually han
 
 > Coming soon 
 
+## Video concept — “Jom, tapi bila?”
+
+**A 55-second motion showcase that works on mute.** Follow one group of friends from “Jom lepak?” to a confirmed plan. Use real Android recordings with fictional accounts, animated Manglish captions and the Lepax mascot. No voiceover. The opening and closing chat bubbles are storytelling graphics outside the app.
+
+| Time | On screen | Motion |
+|---|---|---|
+| 0–6s | “Jom lepak?” → “Bila?” → “Kat mana?” → “Aku ikut je” → “So macam mana ni? 💀” | Stack the messages until they overlap. Freeze on “Making plans shouldn't be this hard.” |
+| 6–10s | Lepax · “Less planning. More lepak.” | Pull the bubbles into the mascot. One bounce, then slide the phone into view. |
+| 10–19s | **Quick Plan** · “Just type how you talk.” | Type “Jom mamak esok pukul 8 malam kat SS15”. Highlight the activity, day, time and place in turn, then reveal the real preview. Give this moment room to read. |
+| 19–26s | “Find your next spot.” | Zoom into SS15, drop pins and open a venue card. Pop in vibe icons around the phone. |
+| 26–34s | “Can't decide? Vote.” | Expand the place poll, animate votes and fast-forward the one-hour timer. Show the host confirming the winning venue. |
+| 34–41s | “Anywhere counts.” | Split the screen between mamak in SS15 and a Discord game night. Bring the two phones back together. |
+| 41–48s | “Your people. Your plans.” | Show Free Now, friends joining and optional itinerary cards stacking into place. |
+| 48–55s | “So confirm?” → “ONNN 🔥” | Return to the chat, then hold on the Lepax logo and “Less planning. More lepak.” |
+
+### Production notes
+
+- Sketch the sequence in Figma. Use Remotion to frame the real recordings, animate captions and time the cuts. Keep app text sharp and use the actual Quick Plan results. Leave the tech stack for the portfolio page.
+- Match the app's cream, teal, yellow and ink palette, with orange accents, Syne Bold titles and Plus Jakarta Sans captions. Reuse the toast flip, hourglass Lottie, button presses and map pin bounce sparingly.
+- Keep sound optional. Light instrumental music, typing, a card flip and one confirmation chime should follow the action. Every beat should still make sense in silence.
+- Export a 55–60s portfolio cut at 1920 × 1080, a 25–30s vertical cut at 1080 × 1920 and a silent 10–15s website loop featuring Quick Plan.
+
 ---
 
 ## Built with

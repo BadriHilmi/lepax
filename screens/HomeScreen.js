@@ -2,10 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import {
   FlatList,
   Image,
-  Modal,
   PanResponder,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -19,16 +17,18 @@ import {
   MapPin,
   Monitor,
   SlidersHorizontal,
-  X,
 } from "lucide-react-native";
-import * as Location from "expo-location";
+import useLocationAccess from "../components/useLocationAccess";
 import { rsvp } from "../firebase/plans";
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
 import { usePlans } from "../context/PlansContext";
-import { useToast, usePauseToasts } from "../context/ToastContext";
+import { useToast } from "../context/ToastContext";
+import AppButton from "../components/ui/AppButton";
+import AppSheet from "../components/ui/AppSheet";
+import LoadNotice from "../components/ui/LoadNotice";
 import AppLoader from "../components/ui/AppLoader";
-import { C, Families, Brutalist, VIBES } from "../constants/theme";
+import { C, Families, Brutalist, VIBES, Touch } from "../constants/theme";
 import Avatar from "../components/Avatar";
 import VibeTag from "../components/VibeTag";
 import { countdown, distanceKm, matchesDay } from "../utils/plans";
@@ -196,7 +196,7 @@ function PlanCard({ plan, open, km, onVibe }) {
             ))}
           </View>
         )}
-        <Text style={[s.small, s.flex]}>
+        <Text style={[s.small, { flexGrow: 1, flexBasis: 72 }]}>
           {people.length}
           {plan.capacity ? "/" + plan.capacity : ""} going
         </Text>
@@ -229,12 +229,23 @@ function PlanCard({ plan, open, km, onVibe }) {
   );
 }
 
-function Feed({ data, navigation, onVibe, empty, action, onAction, header }) {
-  const { loading, failed, refresh } = usePlans();
+function Feed({
+  tab,
+  data,
+  navigation,
+  onVibe,
+  empty,
+  action,
+  onAction,
+  header,
+}) {
+  const { statuses, refresh } = usePlans();
+  const status = statuses[tab];
+  const loading = status === "loading";
   const [refreshing, setRefreshing] = useState(false);
   useEffect(() => {
     if (!loading) setRefreshing(false);
-  }, [loading]);
+  }, [loading, refreshing]);
   return (
     <FlatList
       style={s.flex}
@@ -249,12 +260,13 @@ function Feed({ data, navigation, onVibe, empty, action, onAction, header }) {
       ListHeaderComponent={
         <View style={s.stack}>
           {header}
-          {failed && (
-            <Pressable style={s.pill} onPress={refresh}>
-              <Text style={s.small}>
-                Some plans couldn't load. Tap to retry.
-              </Text>
-            </Pressable>
+          {!refreshing && (
+            <LoadNotice
+              status={status}
+              subject="plans"
+              hasData={!!data.length}
+              retry={refresh}
+            />
           )}
         </View>
       }
@@ -267,11 +279,7 @@ function Feed({ data, navigation, onVibe, empty, action, onAction, header }) {
         />
       )}
       ListEmptyComponent={
-        refreshing ? null : loading ? (
-          <View style={s.empty}>
-            <AppLoader size="large" label="Loading plans…" />
-          </View>
-        ) : failed ? null : (
+        refreshing || status !== "ready" ? null : (
           <View style={s.empty}>
             <Image
               source={mascot}
@@ -281,7 +289,11 @@ function Feed({ data, navigation, onVibe, empty, action, onAction, header }) {
               ]}
             />
             <Text style={[s.title, { textAlign: "center" }]}>{empty}</Text>
-            <Pressable style={s.action} onPress={onAction}>
+            <Pressable
+              accessibilityRole="button"
+              style={s.action}
+              onPress={onAction}
+            >
               <Text style={[s.small, { color: C.surface }]}>{action}</Text>
             </Pressable>
           </View>
@@ -304,6 +316,7 @@ function Heading({ title, navigation }) {
     <View style={[s.row, s.heading, { paddingTop: insets.top + 12 }]}>
       <Pressable
         onPress={() => navigation.navigate("Profile")}
+        accessibilityRole="button"
         accessibilityLabel="Open profile"
       >
         <Image source={mascot} style={s.logo} />
@@ -348,11 +361,22 @@ export function MyPlansScreen({ navigation }) {
     <View style={s.root}>
       <Heading title="My plans" navigation={navigation} />
       <Feed
+        tab={tab}
         navigation={navigation}
         data={rows[tab]}
         action="Create a plan"
         onAction={() => navigation.navigate("CreatePlan")}
-        empty="Nothing here yet"
+        empty={
+          {
+            Upcoming: "No upcoming plans",
+            Invited: "No new invitations",
+            Maybe: "No plans marked Maybe",
+            Hosting: "You’re not hosting any upcoming plans",
+            Joined: "You haven’t joined any upcoming plans",
+            Drafts: "No saved drafts",
+            Past: "No past plans",
+          }[tab]
+        }
         header={
           <Options choices={Object.keys(rows)} value={tab} onChange={setTab} />
         }
@@ -362,10 +386,9 @@ export function MyPlansScreen({ navigation }) {
 }
 
 export default function HomeScreen({ navigation }) {
-  const { lists, friends, now } = usePlans();
+  const { lists, friends, now, statuses } = usePlans();
   const pendingUid = useAuth().user.uid;
-  const insets = useSafeAreaInsets();
-  const [position, setPosition] = useState(null);
+  const { coords: position, control: locationControl } = useLocationAccess();
   const [tab, setTab] = useState("Friends");
   const [day, setDay] = useState("Any day");
   const [sort, setSort] = useState("Soonest");
@@ -373,7 +396,6 @@ export default function HomeScreen({ navigation }) {
   const [kind, setKind] = useState("All");
   const [radius, setRadius] = useState("Anywhere");
   const [sheet, setSheet] = useState(false);
-  usePauseToasts(sheet);
   const swipe = useMemo(
     () =>
       PanResponder.create({
@@ -387,24 +409,6 @@ export default function HomeScreen({ navigation }) {
   );
   const next = lists.upcoming[0];
   const explore = tab === "Explore";
-
-  useEffect(() => {
-    let active = true;
-    async function locate() {
-      const { granted } = await Location.requestForegroundPermissionsAsync();
-      if (!granted || !active) return;
-      const point = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
-      });
-      if (active) setPosition(point.coords);
-    }
-    locate().catch(() => {
-      if (active) setPosition(null);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   function clear() {
     setVibe("All vibes");
@@ -435,11 +439,13 @@ export default function HomeScreen({ navigation }) {
   if (sort === "A–Z") data.sort((a, b) => a.title.localeCompare(b.title));
   if (sort === "Latest") data.reverse();
   const add = !explore && !friends.length;
+  const countKnown = statuses[tab] === "ready";
 
   return (
     <View style={s.root} {...swipe.panHandlers}>
       <Heading title="What's the plan?" navigation={navigation} />
       <Feed
+        tab={tab}
         navigation={navigation}
         data={data}
         onVibe={setVibe}
@@ -507,7 +513,12 @@ export default function HomeScreen({ navigation }) {
                   onChange={setTab}
                 />
               </View>
-              <Pressable style={[s.pill, s.row]} onPress={() => setSheet(true)}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={filtered ? "Filters applied" : "Filters"}
+                style={[s.pill, s.row]}
+                onPress={() => setSheet(true)}
+              >
                 <SlidersHorizontal size={16} color={C.ink} />
                 <Text style={s.small}>Filters{filtered ? " •" : ""}</Text>
               </Pressable>
@@ -516,7 +527,9 @@ export default function HomeScreen({ navigation }) {
               {["Today", "Weekend"].map((label) => (
                 <Pressable
                   key={label}
-                  hitSlop={5}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: day === label }}
+                  style={Touch.action}
                   onPress={() => setDay(day === label ? "Any day" : label)}
                 >
                   <Text style={[s.quick, day === label && s.quickActive]}>
@@ -525,7 +538,12 @@ export default function HomeScreen({ navigation }) {
                 </Pressable>
               ))}
               {filtered && (
-                <Pressable onPress={clear}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear filters"
+                  style={Touch.action}
+                  onPress={clear}
+                >
                   <Text style={s.quick}>Clear ×</Text>
                 </Pressable>
               )}
@@ -533,82 +551,56 @@ export default function HomeScreen({ navigation }) {
           </>
         }
       />
-      <Modal
-        transparent
-        animationType="slide"
-        visible={sheet}
-        onRequestClose={() => setSheet(false)}
-      >
-        <View style={s.overlay}>
-          <Pressable
-            accessibilityLabel="Close filters"
-            style={StyleSheet.absoluteFill}
-            onPress={() => setSheet(false)}
-          />
-          <ScrollView
-            style={s.sheet}
-            contentContainerStyle={{
-              padding: 22,
-              gap: 16,
-              paddingBottom: insets.bottom + 22,
-            }}
-          >
+      {sheet && (
+        <AppSheet
+          title="Filters"
+          onClose={() => setSheet(false)}
+          footer={
             <View style={s.row}>
-              <Text style={[s.title, s.flex]}>Filters</Text>
-              <Pressable hitSlop={12} onPress={() => setSheet(false)}>
-                <X color={C.ink} />
-              </Pressable>
-            </View>
-            <Text style={s.small}>Where</Text>
-            <Options
-              choices={["All", "In person", "Online"]}
-              value={kind}
-              onChange={setKind}
-            />
-            <Text style={s.small}>Sort by</Text>
-            <Options
-              choices={["Soonest", "Latest", "Popular", "A–Z"]}
-              value={sort}
-              onChange={setSort}
-            />
-            {explore && kind !== "Online" && (
-              <>
-                <Text style={s.small}>
-                  {position
-                    ? "Distance"
-                    : "Location unavailable · Showing all distances"}
-                </Text>
-                {position && (
-                  <Options
-                    choices={["5 km", "20 km", "50 km", "Anywhere"]}
-                    value={radius}
-                    onChange={setRadius}
-                  />
-                )}
-              </>
-            )}
-            <Text style={s.small}>Vibe</Text>
-            <Options
-              choices={["All vibes", ...VIBES]}
-              value={vibe}
-              onChange={setVibe}
-            />
-            <View style={s.row}>
-              <Pressable style={s.pill} onPress={clear}>
-                <Text style={s.small}>Reset</Text>
-              </Pressable>
-              <Pressable
-                style={[s.action, s.flex]}
+              <AppButton label="Reset" variant="secondary" onPress={clear} />
+              <AppButton
+                label={
+                  countKnown ? `Show plans (${data.length})` : "Show plans"
+                }
+                style={s.flex}
                 onPress={() => setSheet(false)}
-              >
-                <Text style={[s.small, { color: C.surface }]}>
-                  Show plans ({data.length})
-                </Text>
-              </Pressable>
+              />
             </View>
-          </ScrollView>
-        </View>
-      </Modal>
+          }
+        >
+          <Text style={s.small}>Where</Text>
+          <Options
+            choices={["All", "In person", "Online"]}
+            value={kind}
+            onChange={setKind}
+          />
+          <Text style={s.small}>Sort by</Text>
+          <Options
+            choices={["Soonest", "Latest", "Popular", "A–Z"]}
+            value={sort}
+            onChange={setSort}
+          />
+          {explore && kind !== "Online" && (
+            <>
+              <Text style={s.small}>Distance</Text>
+              {locationControl}
+              {position && (
+                <Options
+                  choices={["5 km", "20 km", "50 km", "Anywhere"]}
+                  value={radius}
+                  onChange={setRadius}
+                />
+              )}
+            </>
+          )}
+          <Text style={s.small}>Vibe</Text>
+          <Options
+            choices={["All vibes", ...VIBES]}
+            value={vibe}
+            onChange={setVibe}
+          />
+        </AppSheet>
+      )}
     </View>
   );
 }
@@ -634,8 +626,8 @@ const s = StyleSheet.create({
   distance: { fontFamily: Families.bold, fontSize: 12, color: C.primaryDark },
   bell: {
     ...border,
-    width: 44,
-    height: 44,
+    width: 48,
+    height: 48,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: C.surface,
@@ -647,7 +639,7 @@ const s = StyleSheet.create({
     minWidth: 22,
     paddingHorizontal: 4,
     borderRadius: 12,
-    backgroundColor: "#AC3418",
+    backgroundColor: C.errorText,
     alignItems: "center",
   },
   next: {
@@ -666,6 +658,8 @@ const s = StyleSheet.create({
   },
   time: { backgroundColor: C.sun, padding: 8, borderRadius: 8 },
   pill: {
+    ...Touch.action,
+    justifyContent: "center",
     ...border,
     borderRadius: 9,
     paddingHorizontal: 11,
@@ -692,21 +686,21 @@ const s = StyleSheet.create({
     backgroundColor: C.surface,
     gap: 14,
   },
-  footer: { borderTopWidth: 1, borderColor: C.sand, paddingTop: 12 },
+  footer: {
+    flexWrap: "wrap",
+    borderTopWidth: 1,
+    borderColor: C.sand,
+    paddingTop: 12,
+  },
   action: {
     ...border,
+    maxWidth: "100%",
+    minHeight: 48,
+    justifyContent: "center",
     backgroundColor: C.primary,
     paddingHorizontal: 16,
     paddingVertical: 11,
     alignItems: "center",
   },
   empty: { alignItems: "center", gap: 16, paddingVertical: 32 },
-  overlay: { flex: 1, justifyContent: "flex-end", backgroundColor: C.overlay },
-  sheet: {
-    flexGrow: 0,
-    maxHeight: "85%",
-    backgroundColor: C.bg,
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
-  },
 });

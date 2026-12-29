@@ -12,7 +12,8 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Plus, X, Check, Timer } from "lucide-react-native";
-import { C, Families } from "../constants/theme";
+import AppButton from "./ui/AppButton";
+import { C, Families, Touch } from "../constants/theme";
 import { parsePollHours, uniqueOptions } from "../utils/polls";
 import DatePickerInput from "./DatePickerInput";
 import SpotPicker from "./SpotPicker";
@@ -134,13 +135,15 @@ export default function PollEditor({
             accessibilityRole="button"
             accessibilityLabel="Close poll editor"
             onPress={close}
-            hitSlop={10}
+            style={Touch.icon}
+            disabled={busy}
           >
             <X size={24} color={C.ink} />
           </Pressable>
         </View>
         <ScrollView
           {...scrollProps}
+          pointerEvents={busy ? "none" : "auto"}
           style={{ flex: 1 }}
           contentContainerStyle={s.content}
         >
@@ -158,7 +161,7 @@ export default function PollEditor({
                   disabled={busy}
                   style={[
                     s.row,
-                    { flex: 1, justifyContent: "center" },
+                    { flexGrow: 1, flexBasis: 120, justifyContent: "center" },
                     custom === isCustom && { backgroundColor: C.sun },
                   ]}
                   onPress={() => {
@@ -175,7 +178,12 @@ export default function PollEditor({
               ))}
             </View>
             {custom && (
-              <View style={s.row}>
+              <View
+                style={[
+                  s.row,
+                  { paddingVertical: 0, gap: 8, flexWrap: "wrap" },
+                ]}
+              >
                 <TextInput
                   ref={hoursInput}
                   autoFocus
@@ -187,7 +195,10 @@ export default function PollEditor({
                   accessibilityLabel="Voting duration in hours"
                   keyboardType="number-pad"
                   returnKeyType="done"
-                  style={[s.label, { flex: 1, padding: 0, minHeight: 24 }]}
+                  style={[
+                    s.label,
+                    { flexGrow: 1, flexBasis: 60, padding: 0, minHeight: 48 },
+                  ]}
                   placeholder="e.g. 3"
                   placeholderTextColor={C.muted}
                   value={customHours}
@@ -199,7 +210,7 @@ export default function PollEditor({
                 {typing && editingHours && (
                   <Pressable
                     accessibilityRole="button"
-                    hitSlop={8}
+                    style={Touch.action}
                     onPress={Keyboard.dismiss}
                   >
                     <Text style={[s.label, { color: C.primary }]}>Done</Text>
@@ -221,14 +232,18 @@ export default function PollEditor({
           <Text style={s.label}>Add 2–5 choices</Text>
           <View style={{ gap: 8 }}>
             {options.map((item, i) => (
-              <View style={s.row} key={i}>
+              <View
+                style={[s.row, { paddingVertical: 2, paddingRight: 0 }]}
+                key={i}
+              >
                 <Text style={s.number}>{i + 1}</Text>
                 <Text style={[s.label, { flex: 1 }]}>
                   {optionLabel(item)}
                   {item.pin ? " · Pinned" : ""}
                 </Text>
                 <Pressable
-                  hitSlop={10}
+                  style={Touch.icon}
+                  disabled={busy}
                   accessibilityLabel={"Remove " + optionLabel(item)}
                   accessibilityRole="button"
                   onPress={() => {
@@ -248,7 +263,7 @@ export default function PollEditor({
                   label="Another date & time"
                   value={draft.at ? new Date(draft.at) : null}
                   mode="datetime"
-                  minimumDate={new Date()}
+                  futureOnly
                   placeholder="Choose a time"
                   onChange={(d) => change({ at: d.getTime() })}
                 />
@@ -266,6 +281,7 @@ export default function PollEditor({
               ) : (
                 <>
                   <TextInput
+                    editable={!busy}
                     onFocus={onFieldFocus}
                     style={[s.row, s.label]}
                     accessibilityLabel={place ? "Platform" : "Activity"}
@@ -289,6 +305,8 @@ export default function PollEditor({
                       .map((label) => (
                         <Pressable
                           key={label}
+                          accessibilityRole="button"
+                          disabled={busy}
                           style={s.chip}
                           onPress={() =>
                             ready ? change({ label }) : add({ label })
@@ -300,11 +318,12 @@ export default function PollEditor({
                   </View>
                 </>
               )}
+
               <FieldError message={error} />
               <Pressable
                 accessibilityRole="button"
-                style={[s.add, !ready && { opacity: 0.5 }]}
-                disabled={!ready}
+                style={[s.add, (!ready || busy) && { backgroundColor: C.sand }]}
+                disabled={!ready || busy}
                 onPress={() => add()}
               >
                 <Plus size={18} color={C.ink} />
@@ -312,12 +331,13 @@ export default function PollEditor({
               </Pressable>
             </View>
           )}
+          {options.length === 5 && <FieldError message={error} />}
           <Text style={s.note}>
             Each person gets one vote. Votes are linked to accounts. Confirm the
             result before the plan starts.
           </Text>
         </ScrollView>
-        {(!typing || (canStart && !editingHours)) && (
+        {(busy || !typing || (canStart && !editingHours)) && (
           <View
             style={{
               paddingHorizontal: 16,
@@ -325,25 +345,18 @@ export default function PollEditor({
               paddingBottom: typing ? 4 : Math.max(16, insets.bottom),
             }}
           >
-            <Pressable
-              accessibilityRole="button"
+            <AppButton
+              label={
+                (ready ? "Add & start poll" : "Start poll") +
+                " · " +
+                count +
+                "/5"
+              }
+              loading={busy}
+              loadingLabel="Starting…"
               disabled={!canStart}
-              style={[
-                s.add,
-                { backgroundColor: C.primary },
-                !canStart && { opacity: 0.5 },
-              ]}
               onPress={start}
-            >
-              <Check size={18} color={C.surface} />
-              <Text style={[s.label, { color: C.surface }]}>
-                {busy
-                  ? "Starting…"
-                  : ready
-                    ? "Add & start poll · " + count + "/5"
-                    : "Start poll · " + count + "/5"}
-              </Text>
-            </Pressable>
+            />
           </View>
         )}
       </KeyboardAvoidingView>
@@ -358,11 +371,13 @@ const s = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    padding: 20,
+    paddingVertical: 8,
+    paddingLeft: 20,
+    paddingRight: 8,
     borderBottomWidth: 2,
     borderColor: C.ink,
   },
-  title: { fontFamily: Families.display, fontSize: 22, color: C.ink },
+  title: { flex: 1, fontFamily: Families.display, fontSize: 22, color: C.ink },
   content: { padding: 20, gap: 16 },
   note: {
     fontFamily: Families.medium,
@@ -370,9 +385,15 @@ const s = StyleSheet.create({
     lineHeight: 20,
     color: C.primaryDark,
   },
-  label: { fontFamily: Families.bold, fontSize: 15, color: C.ink },
+  label: {
+    flexShrink: 1,
+    fontFamily: Families.bold,
+    fontSize: 15,
+    color: C.ink,
+  },
   number: { fontFamily: Families.bold, color: C.primary, fontSize: 16 },
   row: {
+    minHeight: 48,
     backgroundColor: C.surface,
     borderWidth: 1.5,
     borderColor: C.ink,
@@ -384,6 +405,7 @@ const s = StyleSheet.create({
   },
   wrap: { flexDirection: "row", gap: 8, flexWrap: "wrap" },
   chip: {
+    ...Touch.action,
     borderWidth: 1,
     borderColor: C.ink,
     padding: 10,
@@ -391,6 +413,7 @@ const s = StyleSheet.create({
     backgroundColor: C.surfaceWarm,
   },
   add: {
+    ...Touch.action,
     backgroundColor: C.sun,
     padding: 14,
     borderRadius: 14,
