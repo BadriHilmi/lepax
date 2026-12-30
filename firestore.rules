@@ -92,7 +92,10 @@ service cloud.firestore {
           && card.uid == uid && card.username == profile.username
           && card.bio is string && card.bio.size() <= 160 && card.bio == profile.bio
           && card.avatarUrl is string && card.avatarUrl.size() <= 512 && card.avatarUrl == profile.avatarUrl
-          && (card.avatarUrl == '' || card.avatarUrl.matches('https://res[.]cloudinary[.]com/[a-zA-Z0-9_-]+/image/upload/[^?#]+'));
+          && (card.avatarUrl == ''
+            || card.avatarUrl.matches('https://res[.]cloudinary[.]com/[a-zA-Z0-9_-]+/image/upload/[^?#]+')
+            // Existing generated avatars may be retained when editing a bio.
+            || card.avatarUrl.matches('https://api[.]dicebear[.]com/7[.]x/pixel-art/svg[?]seed=[a-zA-Z0-9_-]+'));
       }
     }
 

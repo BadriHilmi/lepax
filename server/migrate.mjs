@@ -27,6 +27,9 @@ export async function migrate(db, apply = false) {
       (avatarUrl &&
         !/^https:\/\/res\.cloudinary\.com\/[\w-]+\/image\/upload\/[^?#]+$/.test(
           avatarUrl,
+        ) &&
+        !/^https:\/\/api\.dicebear\.com\/7\.x\/pixel-art\/svg\?seed=[a-zA-Z0-9_-]+$/.test(
+          avatarUrl,
         )) ||
       (p.uid && p.uid !== uid) ||
       !Array.isArray(p.friends ?? [])
