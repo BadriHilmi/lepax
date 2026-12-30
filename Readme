@@ -54,7 +54,7 @@ Lepax fixes the coordination gap between *wanting to hang out* and *actually han
 | Framework | React Native (Expo) |
 | Auth | Firebase Authentication |
 | Database | Cloud Firestore |
-| Image uploads | Cloudinary (free tier, no billing) |
+| Image uploads | Firebase-authenticated avatar service and Cloudinary |
 | Navigation | React Navigation v7 |
 | State | React Context + hooks |
 
@@ -143,7 +143,10 @@ lepax/
 
 | Collection | Doc ID | Key fields |
 |---|---|---|
-| `users` | `{uid}` | username, email, bio, avatarUrl, friends[], plansHosted, forksReceived |
+| `users` | `{uid}` | owner-only profile and friends[] |
+| `publicProfiles` | `{uid}` | uid, username, bio, avatarUrl |
+| `availability` | `{uid}` | uid, freeStatus, freeUntil (friends only) |
+| `usernames` | normalized handle | uid |
 | `plans` | auto | title, date, location, visibility, vibes[], itinerary[], hostId, hostUsername, joinedBy[], forks, createdAt |
 | `plans/{planId}/messages` | auto | senderId, username, text, createdAt, optional replyTo, reactions, deletedAt |
 | `nudges` | auto | fromUid, fromUsername, toUid, message, read, createdAt |
@@ -155,7 +158,7 @@ lepax/
 ### 1. Clone the repo
 
 ```bash
-git clone https://github.com/yourusername/lepax.git
+git clone https://github.com/BadriHilmi/lepax.git
 cd lepax
 ```
 
@@ -173,11 +176,9 @@ npm ci
 2. Create a project → enable **Authentication** (Email/Password) and **Firestore**
 3. Project Settings → Add a Web app → copy the config values
 
-### 4. Set up Cloudinary
+### 4. Set up the avatar service
 
-1. Sign up free at [cloudinary.com](https://cloudinary.com) — no credit card
-2. Note your **Cloud Name** from the dashboard
-3. Settings → Upload → Add upload preset → set to **Unsigned** → folder: `avatars`
+See [Security rollout](SECURITY-ROLLOUT.md). Photo changes stay disabled until the service is configured. Existing photos still display.
 
 ### 5. Configure environment
 
@@ -194,8 +195,7 @@ EXPO_PUBLIC_FIREBASE_PROJECT_ID=
 EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=
 EXPO_PUBLIC_FIREBASE_APP_ID=
 
-EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME=
-EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET=
+EXPO_PUBLIC_AVATAR_ENDPOINT=
 ```
 
 ### 6. Run
@@ -212,7 +212,7 @@ Scan the QR with **Expo Go** on your phone.
 
 - Structuring a React Native app with real-time Firestore listeners
 - Managing global auth state with React Context across a multi-screen app
-- Integrating a third-party upload service (Cloudinary) without a backend
+- Using a signed Cloudinary upload service
 - Designing intentional anti-features — knowing what to leave out is as important as what to build
 - Debugging Metro bundler path issues (lesson: never have spaces in your project folder path 😅)
 
@@ -255,11 +255,11 @@ Choose 1 hour (default) or select Custom and enter a positive whole number of ho
 
 Invited, Going and Maybe guests can vote, as can the host. Tap another choice to switch or tap your selection again to withdraw. The host confirms a leader or breaks a tie before the plan starts. Expired dates cannot win. Confirming a date or place updates the plan. Check the itinerary separately after changing the start time. Switching online platforms clears the previous room link. A confirmed activity appears on cards and in shared details.
 
-Votes are linked to user IDs on the plan document. All signed-in users can read plan documents under the current rules. Use non-sensitive examples. The checked-in Firestore rules restrict guests to their own ballots and RSVPs, and allow the copy counter to increase. Hosts control the plan. Review and deploy these rules before relying on those restrictions outside the emulator. The local integration suite below tests simultaneous voting and denied writes with three demo accounts.
+Votes are linked to user IDs on the plan document. Plan visibility also controls who can see ballots. Use non-sensitive examples. The checked-in Firestore rules restrict guests to their own ballots and RSVPs, and allow the copy counter to increase. Hosts control the plan. Review and deploy these rules before relying on those restrictions outside the emulator. The local integration suite below tests simultaneous voting and denied writes with three demo accounts.
 
 ## Plan chat rollout
 
-Review and publish the repository's **firestore.rules** before testing against your Firebase project. Use the file named in firebase.json. No new composite index, package or environment variable is needed. Existing plan creation uses a server timestamp. The rules now require that timestamp and keep it fixed so a reused plan ID cannot expose an earlier conversation. Older plans missing a Firestore creation timestamp have no chat entry.
+Follow the coordinated [rollout](SECURITY-ROLLOUT.md) before using a live project. Use the file named in firebase.json. No new composite index, package or environment variable is needed. Existing plan creation uses a server timestamp. The rules now require that timestamp and keep it fixed so a reused plan ID cannot expose an earlier conversation. Older plans missing a Firestore creation timestamp have no chat entry.
 
 Chat is text only, with a 500-character limit. The app listens to the latest 50 messages while the room is open. The limit controls the display, not retention. Messages remain in Firestore. Cancelling a plan blocks access to its messages but leaves the subcollection in storage. Plan a trusted cleanup process before a wider rollout.
 
@@ -277,7 +277,7 @@ When the latest message is visible in the active chat, the app saves its timesta
 
 ### Reactions, replies and deletion
 
-Publish the Phase 8C **firestore.rules** before testing these actions. The earlier rules still permit plain messages and previews but reject these new writes. No new indexes are needed.
+Use the current **firestore.rules** for these actions. The earlier rules still permit plain messages and previews but reject these new writes. No new indexes are needed.
 
 Tap a message to choose a reaction or reply. Each member can leave one reaction per message, change it or select it again to remove it. Reactions are associated with account IDs and visible to chat members. They do not change the message timestamp or trigger unread badges.
 
@@ -293,22 +293,16 @@ Friends shows upcoming non-private plans hosted by you or mutual friends. Explor
 
 ### Firestore rollout
 
-The default client checks existing usernames and keeps a request pending until both friend records are saved. Concurrent username submissions can still collide in this mode. The checked-in firestore.rules adds username reservations and supports accepting a request in one transaction. To use those paths, first deploy the reviewed rules to the intended Firebase project, then set EXPO_PUBLIC_ATOMIC_ACCOUNTS=1 and restart Metro. Use the same setting for all new clients. This does not migrate duplicate legacy usernames or force older clients to make reservations.
+Use the [security rollout guide](SECURITY-ROLLOUT.md) before upgrading an existing project. The client requires username reservations, a searchable directory, and atomic friend acceptance. Older clients will need an update.
 
 ### Local tests
 
-Use Node 24. Run npm test for the unit tests. The separate integration suite uses a local demo project, with Auth on 19099 and Firestore on 18080. Start it with the Firebase CLI from the project directory.
+Use Node 24.24.0 and Java 21. The two integration suites below use a fresh local demo project. Auth listens on port 19099 and Firestore on port 18080.
 
 ```powershell
-firebase emulators:start --project demo-lepax --only "auth,firestore"
-```
-
-In another PowerShell window, run both paths. The environment setting below only affects that shell.
-
-```powershell
-$env:EXPO_PUBLIC_ATOMIC_ACCOUNTS="0"
-npm run test:accounts
-$env:EXPO_PUBLIC_ATOMIC_ACCOUNTS="1"
-npm run test:accounts
-Remove-Item Env:EXPO_PUBLIC_ATOMIC_ACCOUNTS
+npm ci
+npm ci --prefix server
+npm test
+npm test --prefix server
+npx --yes firebase-tools@15.1.0 emulators:exec --only "auth,firestore" --project demo-lepax "node tests/accounts.emulator.mjs && node server/migration.emulator.mjs"
 ```

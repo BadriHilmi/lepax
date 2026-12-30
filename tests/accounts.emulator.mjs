@@ -13,6 +13,8 @@ import {
 import {
   getFirestore,
   getDocs,
+  getDocFromServer,
+  limit,
   query,
   collection,
   where,
@@ -29,7 +31,8 @@ import {
   available,
   finishProfile,
   respondToFriend,
-  atomicAccounts,
+  updateProfile,
+  setAvailability,
 } from "../firebase/accounts.js";
 
 import { savePlan, rsvp, sendNudges, updatePoll } from "../firebase/plans.js";
@@ -70,9 +73,55 @@ try {
   const b = await account("ali");
   assert.equal(await available(b.db, "amir" + suffix, b.uid), false);
   const id = [a.uid, b.uid].sort().join(":");
-  const req = { fromUid: a.uid, toUid: b.uid, status: "pending" };
+  const req = {
+    fromUid: a.uid,
+    toUid: b.uid,
+    status: "pending",
+    fromUsername: "amir" + suffix,
+    toUsername: "ali" + suffix,
+    fromAvatar: "",
+    createdAt: serverTimestamp(),
+  };
   const ref = doc(a.db, "friendRequests", id);
   await setDoc(ref, req);
+  const refuse = (promise) =>
+    assert.rejects(promise, { code: "permission-denied" });
+  const inbox = await getDocs(
+    query(
+      collection(b.db, "friendRequests"),
+      where("toUid", "==", b.uid),
+      where("status", "==", "pending"),
+    ),
+  );
+  assert.equal(inbox.size, 1);
+  await refuse(updateDoc(ref, { status: "accepted" }));
+  await refuse(
+    updateDoc(doc(b.db, "friendRequests", id), { status: "accepted" }),
+  );
+  await refuse(updateDoc(doc(a.db, "users", a.uid), { friends: [b.uid] }));
+  await refuse(
+    updateDoc(doc(a.db, "users", a.uid), { username: req.toUsername }),
+  );
+  await refuse(getDocFromServer(doc(a.db, "users", b.uid)));
+  await refuse(getDocs(collection(b.db, "publicProfiles")));
+  await updateProfile(a.db, a.uid, { bio: "Coffee" });
+  const cards = await getDocs(
+    query(
+      collection(b.db, "publicProfiles"),
+      where("uid", "in", [a.uid]),
+      limit(10),
+    ),
+  );
+  assert.deepEqual(cards.docs[0].data(), {
+    uid: a.uid,
+    username: req.fromUsername,
+    bio: "Coffee",
+    avatarUrl: "",
+  });
+  await refuse(updateDoc(doc(a.db, "publicProfiles", a.uid), { friends: [] }));
+  await refuse(
+    updateProfile(a.db, a.uid, { avatarUrl: "https://example.com/unsafe" }),
+  );
   await respondToFriend(b.db, b.uid, { ...req, id }, false);
   assert.equal((await getDoc(ref)).data().status, "declined");
   await setDoc(ref, req);
@@ -113,10 +162,21 @@ try {
       Date.now(),
     );
   };
+  await refuse(getDocFromServer(doc(b.db, "plans", planId)));
   assert.equal((await getInvites()).invited.length, 0);
   await savePlan(a.db, profile, values, { editId: planId });
   assert.equal((await getInvites()).invited[0].id, planId);
   const outsider = await account("guest");
+  await refuse(getDocFromServer(doc(outsider.db, "plans", planId)));
+  await refuse(getDocs(collection(outsider.db, "plans")));
+  await refuse(
+    sendNudges(
+      outsider.db,
+      { uid: outsider.uid, username: "guest" + suffix },
+      [a.uid],
+      "hi",
+    ),
+  );
   await checkPlanChat(a, b, outsider, profile, values);
   const guestRef = doc(b.db, "plans", planId);
   const alienRef = doc(outsider.db, "plans", planId);
@@ -228,6 +288,17 @@ try {
     invited: [],
     visibility: "friends",
   });
+  const circle = (client) =>
+    getDocs(
+      query(
+        collection(client.db, "plans"),
+        where("hostId", "in", [a.uid]),
+        where("visibility", "==", "friends"),
+      ),
+    );
+  assert.equal((await circle(b)).docs[0].id, friendsPlan);
+  await denied(circle(outsider));
+  await denied(getDocFromServer(doc(outsider.db, "plans", friendsPlan)));
   await rsvp(b.db, friendsPlan, b.uid, "maybe");
   await denied(rsvp(outsider.db, friendsPlan, outsider.uid, "maybe"));
   const publicPlan = await savePlan(a.db, profile, {
@@ -235,6 +306,14 @@ try {
     invited: [],
     visibility: "public",
   });
+  for (const [field, op, value] of [
+    ["hostId", "==", b.uid],
+    ["visibility", "==", "public"],
+    ["maybeBy", "array-contains", b.uid],
+    ["joinedBy", "array-contains", b.uid],
+  ]) {
+    await getDocs(query(collection(b.db, "plans"), where(field, op, value)));
+  }
   await rsvp(outsider.db, publicPlan, outsider.uid, "going");
   await denied(
     updateDoc(doc(b.db, "plans", publicPlan), {
@@ -279,15 +358,30 @@ try {
     { source, editId: copyId },
   );
   assert.equal((await getDoc(planRef)).data().forks, 1);
-  await updateDoc(doc(b.db, "users", b.uid), {
-    freeUntil: Date.now() + 3600000,
-    freeStatus: "Coffee?",
-  });
+  await setAvailability(b.db, b.uid, "Coffee?", Date.now() + 3600000);
+  const status = (client) =>
+    getDocs(
+      query(
+        collection(client.db, "availability"),
+        where("uid", "in", [b.uid]),
+        limit(10),
+      ),
+    );
+  assert.equal((await status(a)).docs[0].data().freeStatus, "Coffee?");
+  await denied(status(outsider));
   await sendNudges(a.db, profile, [b.uid, b.uid], "Jom?");
   const nudges = await getDocs(
     query(collection(b.db, "nudges"), where("toUid", "==", b.uid)),
   );
   assert.equal(nudges.size, 1);
+  await denied(updateDoc(nudges.docs[0].ref, { message: "Changed" }));
+  await denied(
+    updateDoc(doc(a.db, "nudges", nudges.docs[0].id), {
+      read: true,
+      response: "yes",
+      seen: false,
+    }),
+  );
   await updateDoc(nudges.docs[0].ref, {
     response: "yes",
     read: true,
@@ -301,7 +395,7 @@ try {
   console.log(
     "Invitations, RSVP, editing, capacity, copy publishing and nudge replies passed.",
   );
-  if (atomicAccounts) {
+  {
     const claims = await Promise.allSettled(
       ["a", "b"].map(async (name) => {
         const c = clients[name === "a" ? 0 : 1];
@@ -319,10 +413,7 @@ try {
       "name-taken",
     );
   }
-  console.log(
-    "Emulator account and friendship flows passed. Atomic writes:",
-    atomicAccounts,
-  );
+  console.log("Emulator account and atomic friendship flows passed.");
 } finally {
   for (const { app, db } of clients) {
     await terminate(db);

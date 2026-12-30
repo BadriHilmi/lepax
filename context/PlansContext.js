@@ -7,7 +7,13 @@ import {
   useRef,
 } from "react";
 import { AppState } from "react-native";
-import { collection, onSnapshot, query, where } from "firebase/firestore";
+import {
+  collection,
+  limit,
+  onSnapshot,
+  query,
+  where,
+} from "firebase/firestore";
 import { db } from "../firebase/config";
 import { feedStatus, feedKeys } from "../utils/loadState";
 import { chunks, planLists } from "../utils/plans";
@@ -92,8 +98,14 @@ export function PlansProvider({ children }) {
     };
     groups.forEach((ids, i) => {
       streams["people" + i] = query(
-        collection(db, "users"),
+        collection(db, "publicProfiles"),
         where("uid", "in", ids),
+        limit(10),
+      );
+      streams["availability" + i] = query(
+        collection(db, "availability"),
+        where("uid", "in", ids),
+        limit(10),
       );
       streams["circle" + i] = query(
         plans,
@@ -123,19 +135,25 @@ export function PlansProvider({ children }) {
     return () => stops.forEach((stop) => stop());
   }, [uid, revision, groups]);
 
-  const friends = useMemo(
-    () =>
+  const friends = useMemo(() => {
+    const availability = new Map(
       Object.entries(feeds)
-        .filter(([k]) => k.startsWith("people"))
-        .flatMap(([, feed]) => feed.rows)
-        .filter((person) => person.friends?.includes(uid)),
-    [feeds, uid],
-  );
+        .filter(([k]) => k.startsWith("availability"))
+        .flatMap(([, feed]) => feed.rows.map((row) => [row.uid, row])),
+    );
+    return Object.entries(feeds)
+      .filter(([k]) => k.startsWith("people"))
+      .flatMap(([, feed]) => feed.rows)
+      .map((person) => ({ ...person, ...availability.get(person.uid) }));
+  }, [feeds]);
   const lists = useMemo(
     () =>
       planLists(
         Object.entries(feeds)
-          .filter(([key]) => !key.startsWith("people"))
+          .filter(
+            ([key]) =>
+              !key.startsWith("people") && !key.startsWith("availability"),
+          )
           .flatMap(([, feed]) => feed.rows),
         uid,
         friends.map((person) => person.uid),
@@ -163,7 +181,7 @@ export function PlansProvider({ children }) {
       ),
     [feeds, groups],
   );
-  const loading = Object.keys(feeds).length < 5 + 2 * groups.length;
+  const loading = Object.keys(feeds).length < 5 + 3 * groups.length;
   const failed = Object.values(feeds).some((feed) => feed.failed);
   useEffect(() => {
     if (loading || failed || !nudges || !outgoing) return;

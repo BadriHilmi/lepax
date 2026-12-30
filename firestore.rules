@@ -11,38 +11,113 @@ service cloud.firestore {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
     }
 
-    function addsSignedInUserAsFriend(userId) {
-      return signedIn()
-        && userId != request.auth.uid
-        && onlyChanges(["friends"])
-        && resource.data.friends is list
-        && request.resource.data.friends is list
-        && request.resource.data.friends.size() == resource.data.friends.size() + 1
-        && request.resource.data.friends.hasAll(resource.data.friends)
-        && request.resource.data.friends.hasAll([request.auth.uid])
-        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.friends.hasAll([userId]);
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
     }
 
-    // Reserve a normalized handle together with its owner's profile.
+    function myProfile() {
+      return get(userPath(request.auth.uid)).data;
+    }
+
+    function isFriend(uid) {
+      return uid in myProfile().get('friends', []);
+    }
+
+    function validHandle(uid, name) {
+      return name is string && name.matches('[a-z0-9_]{3,24}')
+        && !name.matches('__.*__')
+        && getAfter(/databases/$(database)/documents/usernames/$(name)).data.uid == uid;
+    }
+
+    function matchesDirectory(uid, data) {
+      let card = getAfter(/databases/$(database)/documents/publicProfiles/$(uid)).data;
+      return card.username == data.username && card.avatarUrl == data.avatarUrl && card.bio == data.bio;
+    }
+
+    // Require a pending request addressed to the caller and both links in the same commit.
+    function acceptsFriend(uid) {
+      let id = request.resource.data.lastFriendRequest;
+      let path = /databases/$(database)/documents/friendRequests/$(id);
+      let row = get(path).data;
+      let peer = uid == row.fromUid ? row.toUid : row.fromUid;
+      return id is string && id.matches('[a-zA-Z0-9_:-]{1,257}')
+        && onlyChanges(['friends', 'lastFriendRequest'])
+        && row.status == 'pending' && row.toUid == request.auth.uid
+        && uid in [row.fromUid, row.toUid] && row.fromUid != row.toUid
+        && getAfter(path).data.status == 'accepted'
+        && request.resource.data.friends == resource.data.friends.concat([peer]);
+    }
+
     match /usernames/{handle} {
       allow get: if signedIn();
       allow create: if signedIn()
-        && request.resource.data.keys().hasOnly(["uid"])
+        && request.resource.data.keys().hasOnly(['uid'])
         && request.resource.data.uid == request.auth.uid
-        && handle.matches('[a-z0-9_]{3,24}')
-        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.username == handle;
+        && handle.matches('[a-z0-9_]{3,24}') && !handle.matches('__.*__')
+        && getAfter(userPath(request.auth.uid)).data.username == handle;
     }
 
-    // Users: authenticated users can read any profile; only owner can write
     match /users/{userId} {
-      allow read: if signedIn();
-      allow create: if signedIn() && request.auth.uid == userId;
-      allow update: if signedIn()
-        && (request.auth.uid == userId || addsSignedInUserAsFriend(userId));
+      function owner() {
+        return signedIn() && request.auth.uid == userId;
+      }
+      function initialProfile(data) {
+        return data.uid == userId && data.friends == []
+          && data.bio == '' && data.avatarUrl == ''
+          && validHandle(userId, data.username) && matchesDirectory(userId, data);
+      }
+      allow get: if owner();
+      allow create: if owner()
+        && request.resource.data.keys().hasOnly(['uid','username','createdAt','friends','bio','avatarUrl'])
+        && request.resource.data.createdAt == request.time && initialProfile(request.resource.data);
+      allow update: if signedIn() && (
+        (owner() && (
+          (onlyChanges(['bio']) && matchesDirectory(userId, request.resource.data))
+          || (onlyChanges(['freeUntil','freeStatus'])
+            && validAvailability(request.resource.data))
+          || (resource.data.get('username', '') == ''
+            && onlyChanges(['uid','username','bio','avatarUrl']) && initialProfile(request.resource.data))
+        ))
+        || (onlyChanges(['friends','lastFriendRequest']) && acceptsFriend(userId)));
     }
 
-    // Plans: authenticated users can read; only host can delete
+    match /publicProfiles/{uid} {
+      allow get: if signedIn();
+      allow list: if signedIn() && request.query.limit <= 30;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && validCard(request.resource.data, getAfter(userPath(uid)).data);
+
+      function validCard(card, profile) {
+        return card.keys().hasOnly(['uid','username','bio','avatarUrl'])
+          && card.uid == uid && card.username == profile.username
+          && card.bio is string && card.bio.size() <= 160 && card.bio == profile.bio
+          && card.avatarUrl is string && card.avatarUrl.size() <= 512 && card.avatarUrl == profile.avatarUrl
+          && (card.avatarUrl == '' || card.avatarUrl.matches('https://res[.]cloudinary[.]com/[a-zA-Z0-9_-]+/image/upload/[^?#]+'));
+      }
+    }
+
+    // Four hours of availability with five minutes for device clock skew.
+    function validAvailability(data) {
+      return data.freeStatus is string && data.freeStatus.size() <= 60
+        && data.freeUntil is int && data.freeUntil >= 0
+        && data.freeUntil <= request.time.toMillis() + (4 * 60 + 5) * 60000;
+    }
+
+    match /availability/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || isFriend(uid));
+      allow list: if signedIn() && request.query.limit <= 10 && isFriend(resource.data.uid);
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['uid','freeUntil','freeStatus'])
+        && request.resource.data.uid == uid && validAvailability(request.resource.data);
+    }
+
     match /plans/{planId} {
+      function canReadPlan() {
+        return resource.data.hostId == request.auth.uid
+          || participant() || resource.data.visibility == 'public'
+          || (resource.data.visibility == 'friends' && isFriend(resource.data.hostId));
+      }
+
       function participant() {
         return request.auth.uid in resource.data.get('invited', [])
           || request.auth.uid in resource.data.get('joinedBy', [])
@@ -67,7 +142,7 @@ service cloud.firestore {
           && resource.data.date != ""
           && (participant() || resource.data.visibility == "public"
             || (resource.data.visibility == "friends"
-              && uid in get(/databases/$(database)/documents/users/$(resource.data.hostId)).data.friends))
+              && isFriend(resource.data.hostId)))
           && onlyOwnEntry("joinedBy") && onlyOwnEntry("maybeBy") && onlyOwnEntry("declinedBy")
           && (going ? 1 : 0) + (maybe ? 1 : 0) + (no ? 1 : 0) <= 1
           && (!going || next.get("capacity", 0) == 0 || next.joinedBy.size() <= next.capacity);
@@ -120,24 +195,29 @@ service cloud.firestore {
           : (polls.hasOnly(["placePoll"]) ? "placePoll" : "activityPoll");
         let next = request.resource.data;
         return resource.data.hostId == request.auth.uid && next.hostId == request.auth.uid
+          && next.hostUsername == resource.data.hostUsername
           && (polls.size() == 0 || (polls.size() == 1 && managesPoll(key))
             || ((!("datePoll" in polls) || next.get("datePoll", null) == null)
               && (!("placePoll" in polls) || next.get("placePoll", null) == null)
               && (!("activityPoll" in polls) || next.get("activityPoll", null) == null)));
       }
 
-      allow read: if signedIn();
+      // Transactions check that a new plan ID is unused before creating it.
+      allow get: if signedIn() && (resource == null || canReadPlan());
+      allow list: if signedIn() && canReadPlan();
       allow create: if signedIn()
         && request.resource.data.hostId == request.auth.uid
+        && request.resource.data.hostUsername == myProfile().username
+        && request.resource.data.visibility in ["private", "friends", "public"]
         && request.resource.data.createdAt == request.time;
       allow update: if signedIn()
         && request.resource.data.get("createdAt", null) == resource.data.get("createdAt", null) && (
         managesPlan()
-        || (onlyChanges(["forks"]) && request.resource.data.forks == resource.data.get("forks", 0) + 1)
+        || (onlyChanges(["forks"]) && canReadPlan() && request.resource.data.forks == resource.data.get("forks", 0) + 1)
         || ownRsvp() || ownVote());
       allow delete: if request.auth.uid == resource.data.hostId;
 
-      // The parent plan is broadly readable. Chat has its own membership gate.
+      // Chat requires confirmed membership even when the plan is public.
       match /messages/{messageId} {
         function member(plan) {
           return plan.createdAt is timestamp && plan.date is string && plan.date != ""
@@ -198,22 +278,56 @@ service cloud.firestore {
       }
     }
 
-    // Nudges: sender can create; recipient can read and update (mark read)
-    match /nudges/{nudgeId} {
-      allow create: if signedIn()
-        && request.resource.data.fromUid == request.auth.uid;
-      allow read, update: if signedIn()
-        && (resource.data.toUid == request.auth.uid
-          || resource.data.fromUid == request.auth.uid);
+    function party(data) {
+      return signedIn() && (request.auth.uid == data.fromUid || request.auth.uid == data.toUid);
     }
 
-    // Friend requests: sender can create; both parties can read/update
+    match /nudges/{nudgeId} {
+      function validNudge(data) {
+        return data.keys().hasOnly(['fromUid','fromUsername','toUid','message','createdAt','read'])
+          && data.fromUid == request.auth.uid && data.fromUsername == myProfile().username
+          && isFriend(data.toUid) && data.toUid != request.auth.uid
+          && data.message is string && data.message.size() > 0 && data.message.size() <= 160
+          && data.createdAt == request.time && data.read == false;
+      }
+      allow create: if signedIn() && validNudge(request.resource.data);
+      allow read: if party(resource.data);
+      allow update: if signedIn() && (
+        (resource.data.toUid == request.auth.uid && !('response' in resource.data)
+          && onlyChanges(['response','read','seen']) && request.resource.data.read == true
+          && request.resource.data.response in ['yes','no'] && request.resource.data.seen == false)
+        || (resource.data.fromUid == request.auth.uid && 'response' in resource.data
+          && onlyChanges(['seen']) && request.resource.data.seen == true));
+    }
+
     match /friendRequests/{reqId} {
-      allow create: if signedIn()
-        && request.resource.data.fromUid == request.auth.uid;
-      allow read, update: if signedIn()
-        && (resource.data.toUid == request.auth.uid
-          || resource.data.fromUid == request.auth.uid);
+      function pending(data) {
+        let sender = myProfile();
+        return data.keys().hasOnly(['fromUid','toUid','fromUsername','fromAvatar','toUsername','createdAt','status'])
+          && data.fromUid == request.auth.uid && data.toUid != request.auth.uid
+          && data.toUid is string && data.toUid.matches('[a-zA-Z0-9_-]{1,128}')
+          && reqId in [data.fromUid + ':' + data.toUid, data.toUid + ':' + data.fromUid]
+          && !isFriend(data.toUid) && data.fromUsername == sender.username
+          && data.fromAvatar == sender.avatarUrl
+          && data.toUsername == get(userPath(data.toUid)).data.username
+          && data.createdAt == request.time && data.status == 'pending';
+      }
+      function hasLink(uid, peer) {
+        let next = getAfter(userPath(uid)).data;
+        return next.lastFriendRequest == reqId && peer in next.friends;
+      }
+      function respond(old, next) {
+        return request.auth.uid == old.toUid && old.status == 'pending' && onlyChanges(['status'])
+          && (next.status == 'declined' || (next.status == 'accepted'
+            && hasLink(old.fromUid, old.toUid) && hasLink(old.toUid, old.fromUid)));
+      }
+      allow create: if signedIn() && pending(request.resource.data);
+      allow read: if party(resource.data);
+      allow update: if party(resource.data) && (respond(resource.data, request.resource.data)
+        || (resource.data.status == 'declined'
+          && request.resource.data.fromUid in [resource.data.fromUid, resource.data.toUid]
+          && request.resource.data.toUid in [resource.data.fromUid, resource.data.toUid]
+          && pending(request.resource.data)));
     }
   }
 }

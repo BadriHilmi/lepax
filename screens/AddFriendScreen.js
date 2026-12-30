@@ -60,7 +60,7 @@ export default function AddFriendScreen({ navigation }) {
     setResults([]);
     try {
       const q = query(
-        collection(db, "users"),
+        collection(db, "publicProfiles"),
         where("username", ">=", text),
         where("username", "<=", text + "\uf8ff"),
         limit(30),

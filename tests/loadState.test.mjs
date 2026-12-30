@@ -48,6 +48,7 @@ test("failed public plans do not hide personal lists or free friends", () => {
     hosted: {},
     joined: {},
     people0: {},
+    availability0: {},
     circle0: {},
   };
   for (const name of ["Friends", "Explore"])
@@ -69,6 +70,7 @@ test("every friend group must resolve before the list is complete", () => {
     public: {},
     hosted: {},
     people0: {},
+    availability0: {},
     people1: {},
     circle0: {},
   };

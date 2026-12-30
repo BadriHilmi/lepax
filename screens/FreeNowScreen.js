@@ -14,7 +14,7 @@ import {
   Platform,
   StatusBar,
 } from "react-native";
-import { doc, updateDoc } from "firebase/firestore";
+import { setAvailability } from "../firebase/accounts";
 import { sendNudges } from "../firebase/plans";
 import { db } from "../firebase/config";
 import { useAuth } from "../context/AuthContext";
@@ -58,10 +58,12 @@ export default function FreeNowScreen({ navigation }) {
     Keyboard.dismiss();
     setBusy(true);
     try {
-      await updateDoc(doc(db, "users", profile.uid), {
-        freeStatus: hours ? status.trim() : "",
-        freeUntil: hours ? Date.now() + hours * 3600000 : 0,
-      });
+      await setAvailability(
+        db,
+        profile.uid,
+        hours ? status.trim() : "",
+        hours ? Date.now() + hours * 3600000 : 0,
+      );
       if (!hours) setStatus("");
       showToast(
         hours ? "Availability updated" : "Availability cleared",

@@ -30,6 +30,6 @@ export function feedKeys(groupCount) {
     Joined: ["joined"],
     Maybe: ["maybe"],
     Invited: ["invited"],
-    people,
+    people: [...people, ...people.map((_, i) => "availability" + i)],
   };
 }

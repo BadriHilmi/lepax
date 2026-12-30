@@ -15,6 +15,7 @@ import {
   deleteDoc,
   onSnapshot,
   getDocs,
+  limit,
   collection,
   query,
   where,
@@ -87,7 +88,13 @@ export default function PlanDetailScreen({ route, navigation }) {
     setPeople([]);
     Promise.all(
       chunks(JSON.parse(attendeeIds)).map((ids) =>
-        getDocs(query(collection(db, "users"), where("uid", "in", ids))),
+        getDocs(
+          query(
+            collection(db, "publicProfiles"),
+            where("uid", "in", ids),
+            limit(10),
+          ),
+        ),
       ),
     )
       .then((snaps) => {

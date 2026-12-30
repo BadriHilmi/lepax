@@ -17,7 +17,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as ImagePicker from "expo-image-picker";
-import { doc, updateDoc } from "firebase/firestore";
+import { updateProfile } from "../firebase/accounts";
 import { sendEmailVerification, reload } from "firebase/auth";
 import { db } from "../firebase/config";
 import AppLoader from "../components/ui/AppLoader";
@@ -35,39 +35,7 @@ import {
 import Avatar from "../components/Avatar";
 import AppIcon from "../components/AppIcon";
 
-const CLOUD_NAME = process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME;
-const UPLOAD_PRESET = process.env.EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET;
-
-async function uploadToCloudinary(uri, uid) {
-  // Build a multipart form — works directly from React Native, no SDK needed
-  const formData = new FormData();
-  formData.append("file", {
-    uri,
-    type: "image/jpeg",
-    name: `avatar_${uid}.jpg`,
-  });
-  formData.append("upload_preset", UPLOAD_PRESET);
-  // Use uid as public_id so re-uploading replaces the old avatar automatically
-  formData.append("public_id", `avatars/${uid}`);
-
-  const res = await fetch(
-    `https://api.cloudinary.com/v1_1/${CLOUD_NAME}/image/upload`,
-    { method: "POST", body: formData },
-  );
-
-  if (!res.ok) {
-    const err = await res.json();
-    throw new Error(err.error?.message ?? "Cloudinary upload failed");
-  }
-
-  const data = await res.json();
-  // Add w_200,c_fill so Firestore stores an already-optimised URL
-  return data.secure_url.replace(
-    "/upload/",
-    "/upload/w_200,h_200,c_fill,q_auto/",
-  );
-}
-// ──────────────────────────────────────────────────────────────────────────────
+const avatarEndpoint = process.env.EXPO_PUBLIC_AVATAR_ENDPOINT;
 
 export default function ProfileScreen({ navigation }) {
   const { user, profile, requestLogout } = useAuth();
@@ -146,6 +114,17 @@ export default function ProfileScreen({ navigation }) {
 
   const handleAvatarChange = async () => {
     if (uploading) return;
+    if (
+      !avatarEndpoint ||
+      !/^https:\/\/[^/?#@]+\/avatar$/.test(avatarEndpoint)
+    ) {
+      showDialog({
+        type: "info",
+        title: "Photo uploads unavailable",
+        message: "The secure photo service hasn't been configured yet.",
+      });
+      return;
+    }
     try {
       const { status } =
         await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -163,8 +142,9 @@ export default function ProfileScreen({ navigation }) {
         allowsEditing: true,
         aspect: [1, 1],
         quality: 0.7,
+        base64: true,
       });
-      if (!result.canceled) await saveAvatar(result.assets[0].uri);
+      if (!result.canceled) await saveAvatar(result.assets[0].base64);
     } catch {
       showDialog(
         errorDialog(
@@ -176,19 +156,28 @@ export default function ProfileScreen({ navigation }) {
     }
   };
 
-  async function saveAvatar(uri) {
+  async function saveAvatar(base64) {
     if (uploading) return;
     setUploading(true);
     try {
-      const url = await uploadToCloudinary(uri, user.uid);
-      await updateDoc(doc(db, "users", user.uid), { avatarUrl: url });
+      if (!base64 || base64.length > 6990508) throw new Error("Invalid photo");
+      const response = await fetch(avatarEndpoint, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + (await user.getIdToken()),
+          "Content-Type": "text/plain",
+        },
+        body: base64,
+        redirect: "error",
+      });
+      if (response.status !== 204) throw new Error("Photo upload failed");
       showToast("Profile photo updated", "success");
     } catch {
       showDialog(
         errorDialog(
           "Couldn’t save your photo",
           "Check your connection and retry with the same photo, or cancel to choose another.",
-          () => saveAvatar(uri),
+          () => saveAvatar(base64),
         ),
       );
     } finally {
@@ -200,7 +189,7 @@ export default function ProfileScreen({ navigation }) {
     if (saving) return;
     setSaving(true);
     try {
-      await updateDoc(doc(db, "users", user.uid), { bio: bio.trim() });
+      await updateProfile(db, user.uid, { bio: bio.trim() });
       showToast("Bio saved", "success");
       setEditing(false);
     } catch {
