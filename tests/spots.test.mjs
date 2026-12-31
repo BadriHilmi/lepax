@@ -9,6 +9,68 @@ const feature = (name, city, lon = 100, countrycode = "MY") => ({
 });
 const response = data => ({ ok: true, json: async () => data });
 
+test("KLCC autocomplete gives selectable local places without GPS or network", async t => {
+  const mock = t.mock.method(globalThis, "fetch", async () => { throw Error("offline"); });
+  const { rows, local } = await searchSpots({ text: " klCc " }, signal, "fixture");
+  assert.ok(local);
+  assert.equal(mock.mock.calls.length, 0);
+  assert.equal(rows[0].name, "Kuala Lumpur City Centre (KLCC)");
+  assert.ok(rows.some(row => row.name === "KLCC Park"));
+  const mall = rows.find(row => row.name === "Suria KLCC");
+  assert.ok(Math.abs(mall.coord.latitude - 3.157) < 0.002);
+  assert.ok(Math.abs(mall.coord.longitude - 101.712) < 0.002);
+  assert.equal(mall.meters, null);
+  assert.ok(rows.length <= 6);
+});
+
+test("submitted searches show matches while waiting and keep them on failure or no results", async t => {
+  let preview;
+  const query = { text: "KLCC", submitted: true, onPreview: data => { preview = data; } };
+  const mock = t.mock.method(globalThis, "fetch", async () => {
+    assert.ok(preview?.rows.length);
+    throw Error("timeout");
+  });
+  const result = await searchSpots(query, signal, "fixture");
+  assert.equal(mock.mock.calls.length, 2);
+  assert.equal(result.offline, true);
+  assert.deepEqual(result.rows, preview.rows);
+  mock.mock.mockImplementation(async () => response({ features: [] }));
+  assert.deepEqual(await searchSpots(query, signal, ""), preview);
+  mock.mock.mockImplementation(async () => response({ features: [feature("Online", "Ipoh")] }));
+  assert.equal((await searchSpots(query, signal, "")).rows[0].name, "Online");
+});
+
+test("offline categories respect the search pin, radius and ordering", async t => {
+  t.mock.method(globalThis, "fetch", async () => ({ ok: false }));
+  const origin = { latitude: 3.1574, longitude: 101.7122 };
+  const { rows } = await searchSpots({ category: "Malls", origin }, signal, "");
+  assert.equal(rows[0].name, "Suria KLCC");
+  assert.ok(rows.every((r, i) => r.meters <= 10000 && (!i || r.meters >= rows[i-1].meters)));
+});
+
+test("saved pins are deduplicated and confined to the current account", async t => {
+  const mock = t.mock.method(globalThis, "fetch", async () => { throw Error("offline"); });
+  const pin = { label: "My secret picnic table, Ipoh", pin: origin };
+  const saved = { stars: [pin], recent: [pin] };
+  const text = "secret picnic";
+  const { rows } = await searchSpots({ text, saved }, signal, "");
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows[0].coord, origin);
+  assert.equal(rows[0].label, pin.label);
+  assert.equal(mock.mock.calls.length, 0);
+  await assert.rejects(searchSpots({ text }, signal, ""), /offline/);
+});
+
+test("a cancelled search cannot publish its local fallback", async t => {
+  const controller = new AbortController();
+  t.mock.method(globalThis, "fetch", async () => {
+    controller.abort();
+    return response({ features: [] });
+  });
+  await assert.rejects(searchSpots({ text: "KLCC", submitted: true }, controller.signal, ""));
+  await assert.rejects(searchSpots({ text: "KLCC" }, controller.signal, ""));
+});
+
 test("Malaysia search without GPS ranks a matching town above a brand", async t => {
   const mock = t.mock.method(globalThis, "fetch", async () => response({ features: [
     feature("Ipoh Kopitiam", "Petaling Jaya"), feature("Kopitiam 1", "Ipoh"),
@@ -24,7 +86,7 @@ test("Malaysia search without GPS ranks a matching town above a brand", async t 
 test("nearby cafés are unique, valid, within 10 km and closest first", async t => {
   const mock = t.mock.method(globalThis, "fetch", async () => response({ features: [
     feature("Far", "A", 101), feature("B", "A", 100.01), feature("A", "A"),
-    feature("A", "A"), feature("Invalid", "A", null),
+    feature("A", "A"), feature("A", "A", 100.0001), feature("Invalid", "A", null),
   ] }));
   const { rows } = await searchSpots({ category: "Cafés", origin }, signal, "");
   assert.equal(new URL(mock.mock.calls[0].arguments[0]).searchParams.get("osm_tag"), "amenity:cafe");

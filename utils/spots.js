@@ -1,5 +1,5 @@
-// The free-text field uses Photon. Complete searches and category taps can
-// optionally use TomTom Discover, so typing doesn't burn Discover requests.
+import { malaysiaPlaces } from "../constants/malaysiaPlaces.js";
+
 export const categories = {
   Cafés: ["cafe", "amenity:cafe"],
   Mamak: ["mamak"],
@@ -45,11 +45,107 @@ function venue(name, parts, coords, type, hours, origin) {
   };
 }
 
-async function request(url, options, signal) {
+function normalize(text) {
+  return text
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f\s.,'’()/-]/g, "");
+}
+
+// Index once, on the first search. Never add account-specific pins to this cache.
+let index;
+function localSpots(query, category, tag, origin, saved) {
+  const term = normalize(query);
+  if (!term) return null;
+  index ??= malaysiaPlaces.map(([name, lat, lon, kind, city]) => ({
+    name,
+    lat,
+    lon,
+    kind,
+    city,
+    key: normalize(name),
+    area: normalize(city || ""),
+    alias: normalize(name.match(/\(([^)]+)\)$/)?.[1] || ""),
+  }));
+  const matches = new Map();
+  function add(row, rank) {
+    if (!row || matches.has(row.id) || (category && row.meters > 10000)) return;
+    matches.set(row.id, { row, rank });
+  }
+  if (!category && saved) {
+    for (const { label, pin } of [...saved.stars, ...saved.recent]) {
+      if (!normalize(label).includes(term)) continue;
+      const [name, ...parts] = label.split(", ");
+      add(
+        venue(
+          name,
+          parts,
+          [pin?.longitude, pin?.latitude],
+          "Saved",
+          null,
+          origin,
+        ),
+        0,
+      );
+    }
+  }
+  const kind = category === "Karaoke" ? "karaoke_box" : tag?.split(":")[1];
+  for (const p of index) {
+    let rank = 0;
+    if (category) {
+      if (kind ? p.kind !== kind : !p.key.includes(term)) continue;
+      // A 0.1 degree box covers the 10 km radius throughout Malaysia.
+      if (
+        origin &&
+        (Math.abs(p.lat - origin.latitude) > 0.1 ||
+          Math.abs(p.lon - origin.longitude) > 0.1)
+      )
+        continue;
+      if (!origin && matches.size === 6) break;
+    } else if (p.key === term || p.alias === term) {
+      rank = 1;
+    } else if (p.key.startsWith(term)) {
+      rank = 2;
+    } else if (
+      p.key.includes(term) ||
+      (p.area &&
+        term.length > p.area.length &&
+        term.endsWith(p.area) &&
+        (p.key + p.area).includes(term))
+    ) {
+      rank = 3;
+    } else continue;
+    add(
+      venue(
+        p.name,
+        [p.city],
+        [p.lon, p.lat],
+        p.kind.replace(/_/g, " "),
+        null,
+        origin,
+      ),
+      rank,
+    );
+  }
+  if (!matches.size) return null;
+  const rows = [...matches.values()]
+    .sort(
+      (a, b) =>
+        a.rank - b.rank ||
+        a.row.meters - b.row.meters ||
+        a.row.name.length - b.row.name.length,
+    )
+    .slice(0, 6)
+    .map(({ row }) => row);
+  return { rows, local: true, source: "OpenStreetMap contributors · GeoNames" };
+}
+
+async function request(url, options, signal, timeoutMs = 6000) {
+  if (signal.aborted) throw new Error("Cancelled");
   const controller = new AbortController();
   const cancel = () => controller.abort();
   signal.addEventListener("abort", cancel);
-  const timeout = setTimeout(cancel, 6000);
+  const timeout = setTimeout(cancel, timeoutMs);
   try {
     const response = await fetch(url, {
       ...options,
@@ -75,6 +171,7 @@ async function photon(query, tag, origin, signal) {
     "https://photon.komoot.io/" + path + near + "&limit=12&lang=en",
     {},
     signal,
+    10000,
   );
   return data.features.flatMap(({ properties: p, geometry }) => {
     if (!p || (p.countrycode && p.countrycode.toUpperCase() !== "MY"))
@@ -170,17 +267,29 @@ async function discover(query, category, origin, signal, key) {
 }
 
 export async function searchSpots(
-  { text, category, origin, submitted },
+  { text, category, origin, submitted, saved, onPreview },
   signal,
   key = process.env.EXPO_PUBLIC_TOMTOM_API_KEY,
 ) {
+  if (signal.aborted) throw new Error("Cancelled");
   const [query, tag] = category ? categories[category] : [text.trim()];
+  const local = localSpots(query, category, tag, origin, saved);
+  if (local && !submitted && !category) return local;
+  if (local) onPreview?.(local);
   const clean = (rows) => {
-    const unique = new Map();
+    const list = [];
     for (const row of rows) {
-      if (row && !(category && row.meters > 10000)) unique.set(row.id, row);
+      if (!row || (category && row.meters > 10000)) continue;
+      // Photon can return several entrances for the same station.
+      const duplicate = list.some(
+        (item) =>
+          item.id === row.id ||
+          (item.label === row.label &&
+            item.type === row.type &&
+            distance(item.coord, row.coord) < 250),
+      );
+      if (!duplicate) list.push(row);
     }
-    const list = [...unique.values()];
     if (category && origin) list.sort((a, b) => a.meters - b.meters);
     // A venue can have a different town in its name (e.g. Ipoh Kopitiam in PJ).
     if (!category) {
@@ -200,14 +309,19 @@ export async function searchSpots(
   if (key && (category || submitted)) {
     try {
       const rows = clean(await discover(query, category, origin, signal, key));
-      if (rows.length) return { rows, source: "TomTom" };
+      if (rows.length && !signal.aborted) return { rows, source: "TomTom" };
     } catch {
       // Offline, quota exhausted or provider unavailable. Try Photon once.
     }
   }
   if (signal.aborted) throw new Error("Cancelled");
-  return {
-    rows: clean(await photon(query, tag, origin, signal)),
-    source: "OpenStreetMap · Photon",
-  };
+  try {
+    const rows = clean(await photon(query, tag, origin, signal));
+    if (signal.aborted) throw new Error("Cancelled");
+    if (!rows.length && local) return local;
+    return { rows, source: "OpenStreetMap · Photon" };
+  } catch (error) {
+    if (signal.aborted || !local) throw error;
+    return { ...local, offline: true };
+  }
 }

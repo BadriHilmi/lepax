@@ -1,10 +1,3 @@
-// components/MapPicker.js
-// Stable Leaflet map via WebView + OpenStreetMap
-// No API key needed
-//
-// Install:
-//   npx expo install react-native-webview expo-location
-
 import { useEffect, useMemo, useRef, useState } from "react";
 import { View, StyleSheet, TouchableOpacity } from "react-native";
 import { LocateFixed, Maximize2, Minimize2 } from "lucide-react-native";
@@ -13,247 +6,7 @@ import AppLoader from "./ui/AppLoader";
 import useLocationAccess from "./useLocationAccess";
 import LoadNotice from "./ui/LoadNotice";
 import { C, Spacing, BorderRadius } from "../constants/theme";
-
-// ─── Default region (KL) ──────────────────────────────────────────────────────
-const DEFAULT_LAT = 3.139;
-const DEFAULT_LNG = 101.6869;
-const DEFAULT_ZOOM = 14;
-
-// ─── Build Leaflet HTML ───────────────────────────────────────────────────────
-// Important: build once per meaningful state change, not on every tiny UI update.
-function buildMapHTML({
-  lat,
-  lng,
-  destLat,
-  destLng,
-  userLat,
-  userLng,
-  mode,
-  markerTitle,
-  showRoute,
-}) {
-  const hasMarker = typeof lat === "number" && typeof lng === "number";
-  const hasDest = typeof destLat === "number" && typeof destLng === "number";
-  const hasUser = typeof userLat === "number" && typeof userLng === "number";
-
-  const centerLat = hasMarker ? lat : hasUser ? userLat : DEFAULT_LAT;
-  const centerLng = hasMarker ? lng : hasUser ? userLng : DEFAULT_LNG;
-
-  const safeMarkerTitle = JSON.stringify(markerTitle || "Location");
-
-  return `
-<!DOCTYPE html>
-<html>
-<head>
-  <meta
-    name="viewport"
-    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
-  />
-  <link
-    rel="stylesheet"
-    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-  />
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    html, body, #map { width: 100%; height: 100%; background: #E9DAB9; }
-    .leaflet-control-attribution { font-size:9px; }
-    .leaflet-bar { border:2px solid #252323 !important; border-radius:10px; overflow:hidden; box-shadow:2px 2px #252323; }
-    .leaflet-control-zoom a {background:#FFF8EA;color:#0F4D46;}
-    .spot-index { background:#F4B942; color:#252323;border:2px solid #252323; font:bold 14px/26px sans-serif; text-align:center; border-radius:50%; box-shadow:2px 2px #252323; }
-    .leaflet-container { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-  </style>
-</head>
-<body>
-  <div id="map"></div>
-
-  <script>
-    (function () {
-      if (!window.L) { postMessage({type:"mapError"}); return; }
-      var map = L.map("map", {
-        zoomControl: true,
-        attributionControl: true
-      }).setView([${centerLat}, ${centerLng}], ${DEFAULT_ZOOM});
-
-      window.__LEPAX_MAP__ = map;
-      window.__LEPAX_PICKED_MARKER__ = null;
-      window.__LEPAX_DEST_MARKER__ = null;
-      window.__LEPAX_USER_MARKER__ = null;
-      window.__LEPAX_ROUTE_LINE__ = null;
-
-      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        maxZoom: 19,
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-      }).addTo(map);
-
-      var greenIcon = L.divIcon({
-        className: "",
-        html: '<div style="width:28px;height:28px;border-radius:50% 50% 50% 0;background:#17766A;border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.25);transform:rotate(-45deg);"></div>',
-        iconSize: [28, 28],
-        iconAnchor: [14, 28],
-        popupAnchor: [0, -30],
-      });
-
-      var accentIcon = L.divIcon({
-        className: "",
-        html: '<div style="width:28px;height:28px;border-radius:50% 50% 50% 0;background:#E4572E;border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.25);transform:rotate(-45deg);"></div>',
-        iconSize: [28, 28],
-        iconAnchor: [14, 28],
-        popupAnchor: [0, -30],
-      });
-
-      var userIcon = L.divIcon({
-        className: "",
-        html: '<div style="width:16px;height:16px;border-radius:50%;background:#46B6B0;border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.3);"></div>',
-        iconSize: [16, 16],
-        iconAnchor: [8, 8],
-      });
-
-      function postMessage(payload) {
-        if (
-          window.ReactNativeWebView &&
-          typeof window.ReactNativeWebView.postMessage === "function"
-        ) {
-          window.ReactNativeWebView.postMessage(JSON.stringify(payload));
-        }
-      }
-
-      function setPickedMarker(lat, lng, title) {
-        if (window.__LEPAX_PICKED_MARKER__) {
-          window.__LEPAX_PICKED_MARKER__.setLatLng([lat, lng]);
-          window.__LEPAX_PICKED_MARKER__.bindPopup(title);
-        } else {
-          window.__LEPAX_PICKED_MARKER__ = L.marker([lat, lng], { icon: greenIcon })
-            .addTo(map)
-            .bindPopup(title);
-        }
-      }
-
-      function setDestinationMarker(lat, lng) {
-        if (window.__LEPAX_DEST_MARKER__) {
-          window.__LEPAX_DEST_MARKER__.setLatLng([lat, lng]);
-        } else {
-          window.__LEPAX_DEST_MARKER__ = L.marker([lat, lng], { icon: accentIcon })
-            .addTo(map)
-            .bindPopup("Destination");
-        }
-      }
-
-      function setUserMarker(lat, lng) {
-        if (window.__LEPAX_USER_MARKER__) {
-          window.__LEPAX_USER_MARKER__.setLatLng([lat, lng]);
-        } else {
-          window.__LEPAX_USER_MARKER__ = L.marker([lat, lng], { icon: userIcon })
-            .addTo(map)
-            .bindPopup("You are here");
-        }
-      }
-
-      function setRoute(startLat, startLng, endLat, endLng) {
-        if (window.__LEPAX_ROUTE_LINE__) {
-          map.removeLayer(window.__LEPAX_ROUTE_LINE__);
-          window.__LEPAX_ROUTE_LINE__ = null;
-        }
-
-        window.__LEPAX_ROUTE_LINE__ = L.polyline(
-          [[startLat, startLng], [endLat, endLng]],
-          {
-            color: "#17766A",
-            weight: 3,
-            dashArray: "8, 6",
-            opacity: 0.85,
-          }
-        ).addTo(map);
-      }
-
-      ${
-        hasMarker
-          ? `
-      setPickedMarker(${lat}, ${lng}, ${safeMarkerTitle});
-      `
-          : ""
-      }
-
-      ${
-        hasDest
-          ? `
-      setDestinationMarker(${destLat}, ${destLng});
-      `
-          : ""
-      }
-
-      ${
-        hasUser
-          ? `
-      setUserMarker(${userLat}, ${userLng});
-      `
-          : ""
-      }
-
-      ${
-        showRoute && hasMarker && hasDest
-          ? `
-      setRoute(${lat}, ${lng}, ${destLat}, ${destLng});
-      `
-          : ""
-      }
-
-      ${
-        mode === "pick"
-          ? `
-      map.on("click", function (e) {
-        var nextLat = e.latlng.lat;
-        var nextLng = e.latlng.lng;
-
-        setPickedMarker(nextLat, nextLng, ${safeMarkerTitle});
-
-        postMessage({
-          type: "pick",
-          lat: nextLat,
-          lng: nextLng
-        });
-      });
-      `
-          : ""
-      }
-
-      const results = L.layerGroup().addTo(map);
-      window.showResults = function(points) {
-        results.clearLayers();
-        points.forEach(function(point,index){
-          const marker = L.marker(point,{icon:L.divIcon({className:"spot-index",iconSize:[30,30],html:String(index+1)})});
-          marker.addTo(results).on("click",function(){postMessage({type:"result",index:index});});
-        });
-        if(points.length) map.fitBounds(points,{padding:[52,52],maxZoom:16});
-      };
-      window.addEventListener("resize", function(){ map.invalidateSize(); });
-      map.whenReady(function () {
-        postMessage({ type: "ready" });
-      });
-
-      // Expose small bridge helpers for React Native injectJavaScript
-      window.__LEPAX_UPDATE_MARKER_TITLE__ = function (title) {
-        if (window.__LEPAX_PICKED_MARKER__) {
-          window.__LEPAX_PICKED_MARKER__.bindPopup(title);
-        }
-      };
-
-      window.__LEPAX_SET_PICKED_COORD__ = function (lat, lng, title, shouldPan) {
-        setPickedMarker(lat, lng, title);
-        if (shouldPan) {
-          map.panTo([lat, lng]);
-        }
-      };
-
-      window.__LEPAX_SET_USER_COORD__ = function (lat, lng) {
-        setUserMarker(lat, lng);
-      };
-    })();
-  </script>
-</body>
-</html>
-  `;
-}
+import { buildMapHTML } from "../utils/mapDocument";
 
 // ─── Component ────────────────────────────────────────────────────────────────
 export default function MapPicker({
@@ -442,6 +195,7 @@ export default function MapPicker({
         <WebView
           key={attempt}
           ref={webViewRef}
+          applicationNameForUserAgent="Lepax/1.0 (com.badri.lepax; https://github.com/BadriHilmi/lepax)"
           originWhitelist={["*"]}
           source={source}
           onLoadStart={() => setMapReady(false)}
@@ -460,7 +214,7 @@ export default function MapPicker({
           )}
         />
 
-        <View style={{ position: "absolute", right: 12, top: 12, gap: 10 }}>
+        <View style={{ position: "absolute", right: 10, top: 10, gap: 9 }}>
           <TouchableOpacity
             accessibilityRole="button"
             accessibilityLabel={large ? "Shrink map" : "Expand map"}
@@ -468,9 +222,9 @@ export default function MapPicker({
             onPress={() => setLarge((v) => !v)}
           >
             {large ? (
-              <Minimize2 color={C.ink} size={18} />
+              <Minimize2 color={C.primaryDark} size={19} />
             ) : (
-              <Maximize2 color={C.ink} size={18} />
+              <Maximize2 color={C.primaryDark} size={19} />
             )}
           </TouchableOpacity>
           {!!(effectiveCoord || userCoord) && (
@@ -512,17 +266,22 @@ export default function MapPicker({
 // ─── Styles ───────────────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
   control: {
-    width: 48,
-    height: 48,
-    borderWidth: 2,
-    borderColor: C.ink,
-    borderRadius: 10,
-    backgroundColor: C.surfaceWarm,
+    width: 44,
+    height: 44,
+    borderWidth: 1,
+    borderColor: "#174C4333",
+    borderRadius: 13,
+    backgroundColor: "#FFFEFA",
+    elevation: 3,
+    shadowColor: C.primaryDark,
+    shadowOpacity: 0.18,
+    shadowOffset: { width: 0, height: 2 },
+    shadowRadius: 4,
     alignItems: "center",
     justifyContent: "center",
   },
   container: {
-    borderRadius: BorderRadius.lg,
+    borderRadius: BorderRadius.xl,
     overflow: "hidden",
     backgroundColor: C.sand,
     borderWidth: 2,

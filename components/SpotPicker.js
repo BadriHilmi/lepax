@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Keyboard,
+  Linking,
   StyleSheet,
   Text,
   TextInput,
@@ -77,7 +78,12 @@ export default function SpotPicker({
       async () => {
         try {
           const next = await searchSpots(
-            { ...search, origin: area || origin },
+            {
+              ...search,
+              origin: area || origin,
+              saved,
+              onPreview: (preview) => setResult({ ...preview, pending: true }),
+            },
             controller.signal,
           );
           if (!controller.signal.aborted) setResult(next);
@@ -91,11 +97,15 @@ export default function SpotPicker({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [search, origin, area]);
+  }, [search, origin, area, saved]);
 
   function start(next) {
     if (next && view === "Saved") setView("List");
-    setResult(null);
+    setResult(
+      next?.submitted && result?.local && next.text === search?.text
+        ? { ...result, pending: true }
+        : null,
+    );
     setSearch(next);
   }
 
@@ -124,6 +134,91 @@ export default function SpotPicker({
       markerTitle="Plan location"
       onLocationPick={(pin) => select(location, pin, true)}
     />
+  );
+  const showBelowInput = view === "List" && !category;
+  const suggestions = (
+    <>
+      {search && !result && <AppLoader label="Searching for places…" />}
+      {result?.error && (
+        <LoadNotice
+          status="failed"
+          subject="online suggestions"
+          retry={() => start({ ...search })}
+        />
+      )}
+      {result?.error && (
+        <Text style={s.note}>
+          You can still enter a name and tap the map to pin it.
+        </Text>
+      )}
+      {result?.rows?.length === 0 && (
+        <Text style={s.note}>
+          No matches. Try another name or pin the spot yourself.
+        </Text>
+      )}
+      {!!result?.rows?.length && (
+        <View style={s.list}>
+          {result.rows.map((item, index) => (
+            <TouchableOpacity
+              key={item.id}
+              style={s.row}
+              accessibilityRole="button"
+              onPress={() => select(item.label, item.coord)}
+            >
+              <View style={s.nameLine}>
+                {view === "Map" && <Text style={s.label}>{index + 1}.</Text>}
+                <Text style={s.name} numberOfLines={2}>
+                  {item.name}
+                </Text>
+                <Text style={s.meta}>{distanceLabel(item.meters)}</Text>
+              </View>
+              {!!item.address && (
+                <Text numberOfLines={2} style={s.note}>
+                  {item.address}
+                </Text>
+              )}
+              <Text style={s.meta}>
+                {[item.type, item.hours].filter(Boolean).join(" · ")}
+              </Text>
+            </TouchableOpacity>
+          ))}
+          {result.local && (
+            <Text style={[s.note, { padding: 8 }]}>
+              {result.pending
+                ? "Searching online…"
+                : result.offline
+                  ? "Online search unavailable. Showing matches on this device."
+                  : search?.submitted || category
+                    ? "Showing matches on this device."
+                    : "Tap Search for more places online."}
+            </Text>
+          )}
+          {result.local ? (
+            <Text style={s.credit}>
+              <Text
+                accessibilityRole="link"
+                onPress={() =>
+                  Linking.openURL("https://www.openstreetmap.org/copyright")
+                }
+              >
+                © OpenStreetMap contributors
+              </Text>
+              {" · "}
+              <Text
+                accessibilityRole="link"
+                onPress={() =>
+                  Linking.openURL("https://www.geonames.org/export/")
+                }
+              >
+                GeoNames
+              </Text>
+            </Text>
+          ) : (
+            <Text style={s.credit}>© {result.source}</Text>
+          )}
+        </View>
+      )}
+    </>
   );
   return (
     <View style={s.group}>
@@ -177,6 +272,7 @@ export default function SpotPicker({
         </TouchableOpacity>
       </View>
       <FieldError message={error} />
+      {showBelowInput && suggestions}
       <Text style={s.note}>
         {area
           ? "Explore within 10 km of the search pin"
@@ -289,48 +385,7 @@ export default function SpotPicker({
           </TouchableOpacity>
         )}
       </View>
-      {search && !result && <AppLoader label="Searching for places…" />}
-      {result?.error && (
-        <LoadNotice
-          status="failed"
-          subject="place suggestions"
-          retry={() => start({ ...search })}
-        />
-      )}
-      {result?.rows?.length === 0 && (
-        <Text style={s.note}>
-          No matches. Try another name or pin the spot yourself.
-        </Text>
-      )}
-      {!!result?.rows?.length && (
-        <View style={s.list}>
-          {result.rows.map((item, index) => (
-            <TouchableOpacity
-              key={item.id}
-              style={s.row}
-              accessibilityRole="button"
-              onPress={() => select(item.label, item.coord)}
-            >
-              <View style={s.nameLine}>
-                {view === "Map" && <Text style={s.label}>{index + 1}.</Text>}
-                <Text style={s.name} numberOfLines={2}>
-                  {item.name}
-                </Text>
-                <Text style={s.meta}>{distanceLabel(item.meters)}</Text>
-              </View>
-              {!!item.address && (
-                <Text numberOfLines={2} style={s.note}>
-                  {item.address}
-                </Text>
-              )}
-              <Text style={s.meta}>
-                {[item.type, item.hours].filter(Boolean).join(" · ")}
-              </Text>
-            </TouchableOpacity>
-          ))}
-          <Text style={s.credit}>© {result.source}</Text>
-        </View>
-      )}
+      {!showBelowInput && suggestions}
       {view !== "Map" && (
         <>
           <Text style={s.label}>

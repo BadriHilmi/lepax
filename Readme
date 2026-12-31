@@ -238,13 +238,21 @@ Built as a personal portfolio project.
 
 Open Create Plan → When and where. Search by name or town, or tap a category. With location permission, category results are limited to 10 km and show straight-line distance. Without it, searches cover Malaysia. Mamak, kopitiam and karaoke use keyword matching. Coverage varies by area. Pick a result to fill the venue and pin, or tap the map and enter your own name.
 
-Photon provides suggestions after three characters and a 450 ms pause. The public service is intended for modest use. Search terms and available device coordinates are sent to the provider. Review [Photon usage](https://github.com/komoot/photon) before scaling.
+After three characters and a 450 ms pause, the picker checks this account’s favourites, recent pins and a bundled index of Malaysian places. Matching suggestions work offline. Tap Search to look online. Category taps and unmatched text also search online. Local matches stay available while waiting and if the service is down. Coverage is partial and pins for large sites are approximate. Adjust a pin on the map if needed.
+
+Online searches send the query and available location or search pin to the provider. The default is [Photon](https://github.com/komoot/photon), whose public service is intended for modest use. The bundled index does not include user data.
+
+### Bundled place data
+
+constants/malaysiaPlaces.js contains a filtered database under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) via [Geofabrik](https://download.geofabrik.de/asia/malaysia-singapore-brunei.html), with selected towns, landmarks and a simplified country boundary from [GeoNames](https://www.geonames.org/export/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The builder filters named nodes and ways by type and country, uses bounding-box centres for ways and rounds coordinates. The licence applies to the database, independently of the app code.
+
+To refresh from the project root, save the Geofabrik Malaysia/Singapore/Brunei OSM PBF as .expo/places-region.osm.pbf. From the [GeoNames dump](https://download.geonames.org/export/dump/), save shapes_simplified_low.json.zip as .expo/places-borders.zip and extract MY.txt from MY.zip to .expo/geonames-MY.txt. With Python, osmium and shapely 2 installed, run python scripts/build-place-index.py. These tools are only needed for a refresh.
 
 ### Optional TomTom Discover
 
 No key is required for the default flow. For a licensed integration, confirm that your [TomTom terms](https://docs.tomtom.com/legal/terms-and-conditions) permit displaying selected venues on Leaflet and saving their label and coordinates in shared Firestore plans. Only enable this option when that use is covered.
 
-Set EXPO_PUBLIC_TOMTOM_API_KEY in the ignored .env.local file and restart Expo. Expo public values ship with the app, so use a client-appropriate key with usage limits. Category taps and submitted searches use [Discover v3](https://docs.tomtom.com/places-search-api/documentation/places-search/discover) with Photon fallback. Typing always uses Photon. Hours appear only when provided. Plans retain the existing location and locationCoord fields.
+Set EXPO_PUBLIC_TOMTOM_API_KEY in the ignored .env.local file and restart Expo. Expo public values ship with the app, so use a client-appropriate key with usage limits. Category taps and submitted searches use [Discover v3](https://docs.tomtom.com/places-search-api/documentation/places-search/discover) with Photon fallback. Typing never calls Discover. Hours appear only when provided. Plans retain the existing location and locationCoord fields.
 
 Run the provider tests with Node 24 using 'node --test tests/spots.test.mjs'.
 
