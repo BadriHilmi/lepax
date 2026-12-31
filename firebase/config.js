@@ -22,4 +22,3 @@ export const auth = isNewInit
   : getAuth(app);
 
 export const db = getFirestore(app);
-// No Firebase Storage — avatars are uploaded to Cloudinary (free, no billing required)

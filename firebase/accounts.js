@@ -40,6 +40,21 @@ export async function updateProfile(db, uid, fields) {
   await batch.commit();
 }
 
+export async function saveThumbnail(db, uid, jpeg) {
+  const photo = doc(db, "avatars", uid);
+  const user = doc(db, "users", uid);
+  const avatarUrl = "avatar:" + uid;
+  // A transaction fails offline instead of leaving a queued upload behind.
+  await runTransaction(db, async (tx) => {
+    const profile = await tx.get(user);
+    if (profile.data()?.avatarUrl !== avatarUrl) {
+      tx.update(user, { avatarUrl });
+      tx.update(doc(db, "publicProfiles", uid), { avatarUrl });
+    }
+    tx.set(photo, { jpeg, updatedAt: serverTimestamp() });
+  });
+}
+
 export async function setAvailability(db, uid, freeStatus, freeUntil) {
   const batch = writeBatch(db);
   const fields = { freeStatus, freeUntil };

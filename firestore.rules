@@ -73,6 +73,10 @@ service cloud.firestore {
       allow update: if signedIn() && (
         (owner() && (
           (onlyChanges(['bio']) && matchesDirectory(userId, request.resource.data))
+          || (onlyChanges(['avatarUrl'])
+            && request.resource.data.avatarUrl == 'avatar:' + userId
+            && matchesDirectory(userId, request.resource.data)
+            && getAfter(/databases/$(database)/documents/avatars/$(userId)).data.updatedAt == request.time)
           || (onlyChanges(['freeUntil','freeStatus'])
             && validAvailability(request.resource.data))
           || (resource.data.get('username', '') == ''
@@ -93,10 +97,29 @@ service cloud.firestore {
           && card.bio is string && card.bio.size() <= 160 && card.bio == profile.bio
           && card.avatarUrl is string && card.avatarUrl.size() <= 512 && card.avatarUrl == profile.avatarUrl
           && (card.avatarUrl == ''
+            || card.avatarUrl == 'avatar:' + uid
             || card.avatarUrl.matches('https://res[.]cloudinary[.]com/[a-zA-Z0-9_-]+/image/upload/[^?#]+')
             // Existing generated avatars may be retained when editing a bio.
             || card.avatarUrl.matches('https://api[.]dicebear[.]com/7[.]x/pixel-art/svg[?]seed=[a-zA-Z0-9_-]+'));
       }
+    }
+
+    // One thumbnail per account. Only store its reference in feeds and profiles.
+    match /avatars/{uid} {
+      function validThumbnail() {
+        let photo = request.resource.data;
+        return photo.keys().hasOnly(['jpeg', 'updatedAt'])
+          && photo.updatedAt == request.time
+          && photo.jpeg is string && photo.jpeg.size() <= 65536
+          && photo.jpeg.size() % 4 == 0
+          && photo.jpeg.matches('/9j/[A-Za-z0-9+/]+(/9k=|/Z|/2Q==)')
+          && getAfter(userPath(uid)).data.avatarUrl == 'avatar:' + uid;
+      }
+      allow get: if signedIn();
+      allow create: if signedIn() && request.auth.uid == uid && validThumbnail();
+      allow update: if signedIn() && request.auth.uid == uid
+        && request.time >= resource.data.updatedAt + duration.value(5, 's')
+        && validThumbnail();
     }
 
     // Four hours of availability with five minutes for device clock skew.

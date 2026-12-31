@@ -9,7 +9,13 @@ The repository updates do not change a live Firebase project. Use a staging proj
 - The Android application ID is now `com.badri.lepax`, matching the project's Firebase Android registration. Confirm the Play listing and signing identity before distribution. Android treats the old placeholder ID as a separate app. Regenerate ignored native projects in a fresh checkout or reconcile custom native changes before building.
 - Keep API restrictions limited to required services. The two installed Firebase keys serve different clients. Check [Firebase's required APIs](https://firebase.google.com/docs/projects/api-keys) for Authentication, token refresh and Firestore. Verify a clean signup, returning login, token refresh, database reads and writes with test keys before changing production. A website referrer rule can break native Expo requests. Validate Android package and signing certificate fingerprints for each build using a native key. Review usage again after release.
 
-## Avatar service
+## Profile photos
+
+With no avatar endpoint configured, the client crops and compresses a JPEG up to 200 pixels square. The first upload writes a thumbnail and sets both profile references to `avatar:{uid}` in one transaction. Subsequent uploads overwrite that thumbnail. Signed-in users can read individual photos. Displaying them adds Firestore reads. Existing clients need an update to display the new references.
+
+The rules restrict writes to the owner, enforce a five-second replacement interval, and check base64 length (up to 65,536 characters), alphabet and JPEG markers. They cannot decode a file or verify its dimensions. Use server-side validation when that is required.
+
+## Optional Cloudinary service
 
 Run the Node service in `server/` behind HTTPS with a trusted host, no redirects and shared request limits. Set a request body limit of 7 MiB at the gateway and avoid logging tokens or request bodies. The service accepts up to 5 MiB of JPEG data as base64. It verifies Firebase ID tokens and revocation, limits upload frequency per process, signs the Cloudinary upload on the server and writes the resulting avatar URL to both profile documents. Configure a separate production rate limit at the gateway. The service listens on loopback port 8080 unless HOST and PORT are set.
 
@@ -18,7 +24,7 @@ Use Node 24.24.0 and `npm ci --prefix server`. Configure these values only on th
 - `FIREBASE_PROJECT_ID` and Application Default Credentials for the intended project. Use a dedicated runtime identity with only the required Firebase Auth user lookup and Firestore write access. Keep emulator variables unset in production.
 - `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` and `CLOUDINARY_API_SECRET` from a server secret store. Never use an Expo public variable for a signing secret.
 
-Start with `npm start --prefix server`. Set `EXPO_PUBLIC_AVATAR_ENDPOINT` to the exact HTTPS URL ending in `/avatar` and build a fresh app. Leaving this empty disables photo changes. Test with a real photo in staging, check the two avatar fields and verify replacement, cropping and delivery. Unit tests use a simulated Cloudinary response.
+Start with `npm start --prefix server`. Set `EXPO_PUBLIC_AVATAR_ENDPOINT` to the exact HTTPS URL ending in `/avatar` and build a fresh app. Test with a real photo in staging, check the two avatar fields and verify replacement, cropping and delivery. Unit tests use a simulated Cloudinary response.
 
 ## Coordinated Firestore upgrade
 

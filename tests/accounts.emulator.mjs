@@ -30,6 +30,7 @@ import {
 import {
   available,
   finishProfile,
+  saveThumbnail,
   respondToFriend,
   updateProfile,
   setAvailability,
@@ -395,6 +396,51 @@ try {
   console.log(
     "Invitations, RSVP, editing, capacity, copy publishing and nudge replies passed.",
   );
+  {
+    // Exercise the JPEG envelope and size limits without sending a user's photo.
+    const jpeg = "/9j/" + "A".repeat(65528) + "/9k=";
+    const avatarUrl = "avatar:" + a.uid;
+    const photo = doc(a.db, "avatars", a.uid);
+    const otherView = doc(b.db, "avatars", a.uid);
+    const card = doc(b.db, "publicProfiles", a.uid);
+    const record = () => ({ jpeg, updatedAt: serverTimestamp() });
+    await denied(setDoc(photo, record()));
+    await denied(updateProfile(a.db, a.uid, { avatarUrl }));
+    await denied(updateProfile(a.db, a.uid, { avatarUrl: "avatar:" + b.uid }));
+    for (const invalid of [
+      "not a photo",
+      jpeg + "AAAA",
+      "/9j/!!!!/9k=",
+      "PHN2Zz4=",
+    ])
+      await denied(saveThumbnail(a.db, a.uid, invalid));
+    assert.equal((await getDocFromServer(card)).data().avatarUrl, "");
+    await saveThumbnail(a.db, a.uid, jpeg);
+    await denied(saveThumbnail(a.db, a.uid, jpeg));
+    assert.equal((await getDocFromServer(otherView)).data().jpeg, jpeg);
+    assert.equal((await getDocFromServer(card)).data().avatarUrl, avatarUrl);
+    assert.equal(
+      (await getDocFromServer(doc(a.db, "users", a.uid))).data().avatarUrl,
+      avatarUrl,
+    );
+    await denied(getDocs(collection(b.db, "avatars")));
+    await updateProfile(a.db, a.uid, { bio: "Tea" });
+    await new Promise((resolve) => setTimeout(resolve, 5100));
+    await denied(setDoc(otherView, record()));
+    await denied(setDoc(photo, { ...record(), private: "extra" }));
+    await denied(
+      setDoc(photo, { ...record(), updatedAt: Timestamp.fromMillis(1) }),
+    );
+    await saveThumbnail(a.db, a.uid, "/9j/AAAAAP/Z");
+    assert.equal(
+      (await getDocFromServer(otherView)).data().jpeg,
+      "/9j/AAAAAP/Z",
+    );
+    assert.equal((await getDocFromServer(card)).data().bio, "Tea");
+    console.log(
+      "Profile photo uploads, replacements, ownership and size limits passed.",
+    );
+  }
   {
     const claims = await Promise.allSettled(
       ["a", "b"].map(async (name) => {

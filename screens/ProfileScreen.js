@@ -16,8 +16,8 @@ import {
   BackHandler,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import * as ImagePicker from "expo-image-picker";
-import { updateProfile } from "../firebase/accounts";
+import { pickAvatar } from "../utils/pickAvatar";
+import { saveThumbnail, updateProfile } from "../firebase/accounts";
 import { sendEmailVerification, reload } from "firebase/auth";
 import { db } from "../firebase/config";
 import AppLoader from "../components/ui/AppLoader";
@@ -75,6 +75,7 @@ export default function ProfileScreen({ navigation }) {
   const [bio, setBio] = useState(profile?.bio ?? "");
   const [editing, setEditing] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const photoBusy = useRef(false);
   const [saving, setSaving] = useState(false);
   const { hosted: myPlans, statuses, friends, refresh } = usePlans();
   const { showToast } = useToast();
@@ -112,10 +113,10 @@ export default function ProfileScreen({ navigation }) {
     }, [editing, finishEditing]),
   );
 
-  const handleAvatarChange = async () => {
-    if (uploading) return;
+  async function handleAvatarChange() {
+    if (photoBusy.current) return;
     if (
-      !avatarEndpoint ||
+      avatarEndpoint &&
       !/^https:\/\/[^/?#@]+\/avatar$/.test(avatarEndpoint)
     ) {
       showDialog({
@@ -125,62 +126,56 @@ export default function ProfileScreen({ navigation }) {
       });
       return;
     }
+    photoBusy.current = true;
+    let base64;
     try {
-      const { status } =
-        await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (status !== "granted") {
-        showDialog({
-          type: "warning",
-          title: "Photo access needed",
-          message:
-            "Allow photo access in your device settings to choose a profile picture.",
-        });
-        return;
-      }
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: "images",
-        allowsEditing: true,
-        aspect: [1, 1],
-        quality: 0.7,
-        base64: true,
-      });
-      if (!result.canceled) await saveAvatar(result.assets[0].base64);
+      base64 = await pickAvatar();
     } catch {
       showDialog(
         errorDialog(
-          "Couldn’t open your photos",
-          "Check photo access and try again.",
+          "Couldn’t open this photo",
+          "Choose a different image or check photo access and try again.",
           handleAvatarChange,
         ),
       );
+    } finally {
+      photoBusy.current = false;
     }
-  };
+    if (base64) await saveAvatar(base64);
+  }
 
   async function saveAvatar(base64) {
-    if (uploading) return;
+    if (photoBusy.current) return;
+    photoBusy.current = true;
     setUploading(true);
     try {
-      if (!base64 || base64.length > 6990508) throw new Error("Invalid photo");
-      const response = await fetch(avatarEndpoint, {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer " + (await user.getIdToken()),
-          "Content-Type": "text/plain",
-        },
-        body: base64,
-        redirect: "error",
-      });
-      if (response.status !== 204) throw new Error("Photo upload failed");
+      if (avatarEndpoint) {
+        const response = await fetch(avatarEndpoint, {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + (await user.getIdToken()),
+            "Content-Type": "text/plain",
+          },
+          body: base64,
+          redirect: "error",
+        });
+        if (response.status !== 204) throw new Error("Photo upload failed");
+      } else {
+        await saveThumbnail(db, user.uid, base64);
+      }
       showToast("Profile photo updated", "success");
-    } catch {
+    } catch (error) {
       showDialog(
         errorDialog(
           "Couldn’t save your photo",
-          "Check your connection and retry with the same photo, or cancel to choose another.",
+          error.code === "permission-denied"
+            ? "Wait five seconds between photo changes. If this keeps happening, photo uploads may be unavailable."
+            : "Check your connection and retry with the same photo, or cancel to choose another.",
           () => saveAvatar(base64),
         ),
       );
     } finally {
+      photoBusy.current = false;
       setUploading(false);
     }
   }

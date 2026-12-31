@@ -268,7 +268,10 @@ export default function PlanDetailScreen({ route, navigation }) {
           <Text style={styles.planTitle}>{plan.title}</Text>
           <View style={styles.hostRow}>
             <Avatar
-              uri={plan.hostAvatarUrl}
+              uri={
+                (isHost ? profile : people.find((p) => p.uid === plan.hostId))
+                  ?.avatarUrl ?? plan.hostAvatarUrl
+              }
               username={plan.hostUsername}
               size={32}
             />

@@ -117,7 +117,10 @@ function PlanCard({ plan, open, openChat, km, onVibe }) {
         <View style={s.row}>
           <Avatar
             size={30}
-            uri={plan.hostAvatarUrl}
+            uri={
+              (host ? profile : friends.find((p) => p.uid === plan.hostId))
+                ?.avatarUrl ?? plan.hostAvatarUrl
+            }
             username={plan.hostUsername}
           />
           <Text style={[s.small, s.flex]} numberOfLines={1}>

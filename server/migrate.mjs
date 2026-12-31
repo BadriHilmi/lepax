@@ -25,6 +25,7 @@ export async function migrate(db, apply = false) {
       typeof avatarUrl !== "string" ||
       avatarUrl.length > 512 ||
       (avatarUrl &&
+        avatarUrl !== "avatar:" + uid &&
         !/^https:\/\/res\.cloudinary\.com\/[\w-]+\/image\/upload\/[^?#]+$/.test(
           avatarUrl,
         ) &&

@@ -54,7 +54,7 @@ Lepax fixes the coordination gap between *wanting to hang out* and *actually han
 | Framework | React Native (Expo) |
 | Auth | Firebase Authentication |
 | Database | Cloud Firestore |
-| Image uploads | Firebase-authenticated avatar service and Cloudinary |
+| Image uploads | Firestore thumbnails or a signed Cloudinary service |
 | Navigation | React Navigation v7 |
 | State | React Context + hooks |
 
@@ -88,7 +88,7 @@ Lepax fixes the coordination gap between *wanting to hang out* and *actually han
 - Share short text updates with everyone going. Anyone who joins later can read the latest 50 messages, including on public plans.
 
 **Profiles**
-- Avatar upload via Cloudinary
+- Crop and replace your profile photo
 - Stats: plans hosted, forks received, friend count
 - Bio editing
 
@@ -145,6 +145,7 @@ lepax/
 |---|---|---|
 | `users` | `{uid}` | owner-only profile and friends[] |
 | `publicProfiles` | `{uid}` | uid, username, bio, avatarUrl |
+| `avatars` | `{uid}` | jpeg, updatedAt (one thumbnail per user) |
 | `availability` | `{uid}` | uid, freeStatus, freeUntil (friends only) |
 | `usernames` | normalized handle | uid |
 | `plans` | auto | title, date, location, visibility, vibes[], itinerary[], hostId, hostUsername, joinedBy[], forks, createdAt |
@@ -176,9 +177,9 @@ npm ci
 2. Create a project → enable **Authentication** (Email/Password) and **Firestore**
 3. Project Settings → Add a Web app → copy the config values
 
-### 4. Set up the avatar service
+### 4. Configure profile photos
 
-See [Security rollout](SECURITY-ROLLOUT.md). Photo changes stay disabled until the service is configured. Existing photos still display.
+Apply the matching Firestore rules before enabling the updated app. Leave `EXPO_PUBLIC_AVATAR_ENDPOINT` blank to store profile thumbnails in Firestore. For the optional signed Cloudinary service, see [Security rollout](SECURITY-ROLLOUT.md). Existing Cloudinary URLs remain usable. Rebuild native clients after installing the image manipulator.
 
 ### 5. Configure environment
 
