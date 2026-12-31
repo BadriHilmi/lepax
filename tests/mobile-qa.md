@@ -37,9 +37,9 @@ On Android, check both an edge-to-edge device where the keyboard covers the wind
 
 ## Reactions, replies and deletion
 
-Use the Phase 8C Firestore rules and two current clients. Try both normal and enlarged text.
+Use the current Firestore rules and two current clients. Try both normal and enlarged text.
 
-1. Tap a message and pick a reaction on both devices. Check that the count reaches two, your choice is highlighted, and the chat stays read. Switch to another emoji, then select it again to remove it.
+1. Hold a message near the top and bottom of the thread with the keyboard open. Verify that only a small row floats beside the bubble, the draft stays intact and tapping outside dismisses it. Pick the same reaction on two devices. Check that the count reaches two, your choice is highlighted, and the chat stays read. Tap **+**, search for a flag or skin tone, then select it. Hold the message and tap that emoji again to remove it.
 2. Tap **Reply**. Check that the original appears above the keyboard. Type a draft, cancel the reply with **×**, then reselect **Reply** and send. The draft should survive and both accounts should see the quote.
 3. Only the sender should see **Delete message**. Cancel once and check that nothing changes. Repeat and choose **Delete for everyone**. Both screens should show **Message deleted**, including in quotes. Existing replies should retain their own text.
 4. Start another reply and delete its original from the other device. Send should be disabled until the reply is cancelled. Keep the draft text. Delete the latest message and verify that no old text or new unread badge appears on its plan card.

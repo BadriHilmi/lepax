@@ -20,10 +20,17 @@ import {
   ChevronRight,
   MessagesSquare,
   Reply,
+  Trash2,
+  ArrowLeft,
   X,
 } from "lucide-react-native";
 import { db } from "../firebase/config";
-import { latestMessages, sendMessage } from "../firebase/chat";
+import {
+  latestMessages,
+  sendMessage,
+  reactToMessage,
+  removeMessage,
+} from "../firebase/chat";
 import {
   CHAT_WINDOW,
   MESSAGE_LIMIT,
@@ -181,14 +188,17 @@ export function ChatRoom({ plan, uid, username, onClose }) {
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState("loading");
   const [rows, setRows] = useState([]);
-  const [selectedId, setSelectedId] = useState(null);
+  const [selection, setSelection] = useState(null);
+  const [expanded, setExpanded] = useState(false);
+  const [pending, setPending] = useState(null);
+  const selectedId = selection?.id;
   const [replyId, setReplyId] = useState(null);
   const byId = new Map(rows.map((row) => [row.id, row]));
   const selected = byId.get(selectedId);
   const replying = useReplyTarget(plan.id, replyId, byId.get(replyId));
   const unavailable = !!replyId && (replying === null || !!replying?.deletedAt);
   useEffect(() => {
-    if (selectedId && (!selected || selected.deletedAt)) setSelectedId(null);
+    if (selectedId && (!selected || selected.deletedAt)) setSelection(null);
   }, [selectedId, selected]);
   const { active, markRead } = useChatPreviews();
   const [visibleLatestId, setVisibleLatestId] = useState(null);
@@ -244,8 +254,49 @@ export function ChatRoom({ plan, uid, username, onClose }) {
     );
   }, [plan.id, createdAt, attempt]);
 
+  function deselect() {
+    if (!lock.current) setSelection(null);
+  }
+
+  const connected = !offline && status === "ready";
+  async function react(key) {
+    if (lock.current || !connected) return;
+    lock.current = true;
+    setPending(key);
+    try {
+      await reactToMessage(db, plan.id, selected.id, uid, key);
+      setSelection(null);
+    } catch {
+      setError("Couldn’t update your reaction. Try again.");
+      setSelection(null);
+    } finally {
+      lock.current = false;
+      setPending(null);
+    }
+  }
+
+  function confirmDelete() {
+    if (lock.current || !connected || selected.senderId !== uid) return;
+    api.showDialog({
+      type: "warning",
+      title: "Delete message?",
+      message:
+        "This removes the text and reactions for everyone. Replies will stay in the chat. You can’t undo this.",
+      showCancel: true,
+      destructive: true,
+      confirmText: "Delete for everyone",
+      loadingLabel: "Deleting…",
+      failureMessage: "Couldn’t delete the message. Try again.",
+      onConfirm: async () => {
+        await removeMessage(db, plan.id, selected.id, uid);
+        setSelection(null);
+      },
+    });
+  }
+
   function close() {
     if (lock.current || dialog) return;
+    if (selected) return expanded ? setExpanded(false) : deselect();
     if (!messageText(text)) return onClose();
     api.showDialog(
       discardChanges(
@@ -295,24 +346,67 @@ export function ChatRoom({ plan, uid, username, onClose }) {
       onRequestClose={close}
     >
       <ChatViewport>
-        <View style={s.header}>
+        <View style={[s.header, selected && { backgroundColor: C.mint }]}>
+          {selected && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Deselect message"
+              style={Touch.icon}
+              disabled={!!pending}
+              onPress={deselect}
+            >
+              <ArrowLeft color={C.ink} size={23} />
+            </Pressable>
+          )}
           <View style={s.grow}>
-            <Text accessibilityRole="header" style={s.title}>
-              Plan chat
+            <Text accessibilityRole="header" style={s.title} numberOfLines={1}>
+              {selected ? "1 selected" : "Plan chat"}
             </Text>
             <Text style={s.note} numberOfLines={1}>
-              {plan.title}
+              {selected && !connected
+                ? "Reconnect to react or delete"
+                : plan.title}
             </Text>
           </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Close plan chat"
-            style={Touch.icon}
-            onPress={close}
-            disabled={sending}
-          >
-            <X color={C.ink} size={24} />
-          </Pressable>
+          {selected ? (
+            <>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Reply"
+                style={Touch.icon}
+                disabled={!!pending}
+                onPress={() => {
+                  setReplyId(selected.id);
+                  deselect();
+                  setError("");
+                  requestAnimationFrame(() => input.current?.focus());
+                }}
+              >
+                <Reply color={C.ink} size={23} />
+              </Pressable>
+              {selected.senderId === uid && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Delete message"
+                  style={Touch.icon}
+                  disabled={!!pending || !connected}
+                  onPress={confirmDelete}
+                >
+                  <Trash2 color={connected ? C.errorText : C.muted} size={21} />
+                </Pressable>
+              )}
+            </>
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Close plan chat"
+              style={Touch.icon}
+              onPress={close}
+              disabled={sending}
+            >
+              <X color={C.ink} size={24} />
+            </Pressable>
+          )}
         </View>
         <View style={s.thread}>
           <LoadNotice
@@ -342,10 +436,11 @@ export function ChatRoom({ plan, uid, username, onClose }) {
                   uid={uid}
                   plan={plan}
                   original={byId.get(item.replyTo)}
-                  onActions={() => {
+                  selected={selectedId === item.id}
+                  onActions={(target) => {
                     if (lock.current) return;
-                    Keyboard.dismiss();
-                    setSelectedId(item.id);
+                    setExpanded(false);
+                    setSelection({ id: item.id, target });
                   }}
                 />
               )}
@@ -354,7 +449,7 @@ export function ChatRoom({ plan, uid, username, onClose }) {
                   {rows.length === CHAT_WINDOW
                     ? "Showing the latest " + CHAT_WINDOW + " messages. "
                     : ""}
-                  Tap a message to react or reply.
+                  Hold a message to react or reply.
                 </Text>
               }
             />
@@ -370,6 +465,21 @@ export function ChatRoom({ plan, uid, username, onClose }) {
               </Text>
             </View>
           ) : null}
+          {selected && !selected.deletedAt && (
+            <MessageActions
+              key={selected.id}
+              target={selection.target}
+              rows={rows}
+              outgoing={selected.senderId === uid}
+              reaction={selected.reactions?.[uid]}
+              connected={connected}
+              pending={pending}
+              expanded={expanded}
+              onExpand={setExpanded}
+              onDismiss={deselect}
+              onReact={react}
+            />
+          )}
         </View>
         <View
           style={[
@@ -440,6 +550,7 @@ export function ChatRoom({ plan, uid, username, onClose }) {
               style={s.input}
               value={text}
               onChangeText={(value) => {
+                if (selected) deselect();
                 setError("");
                 setText(value);
               }}
@@ -467,23 +578,14 @@ export function ChatRoom({ plan, uid, username, onClose }) {
               )}
             </Pressable>
           </View>
+          {selected && (
+            <Pressable
+              accessible={false}
+              style={StyleSheet.absoluteFill}
+              onPress={deselect}
+            />
+          )}
         </View>
-        {selected && !selected.deletedAt && (
-          <MessageActions
-            key={selected.id}
-            row={selected}
-            uid={uid}
-            planId={plan.id}
-            connected={!offline && status === "ready"}
-            onClose={() => setSelectedId(null)}
-            onReply={() => {
-              setReplyId(selected.id);
-              setSelectedId(null);
-              setError("");
-              requestAnimationFrame(() => input.current?.focus());
-            }}
-          />
-        )}
         {dialog}
       </ChatViewport>
     </Modal>
@@ -538,7 +640,8 @@ function Quote({ planId, id, original, uid }) {
   );
 }
 
-function Bubble({ row, plan, uid, original, onActions }) {
+function Bubble({ row, plan, uid, original, selected, onActions }) {
+  const bubble = useRef(null);
   const mine = row.senderId === uid;
   const host = row.senderId === plan.hostId;
   const reactions = reactionSummary(row, uid);
@@ -565,11 +668,21 @@ function Bubble({ row, plan, uid, original, onActions }) {
         <Pressable
           accessibilityRole="button"
           accessibilityHint="React, reply or manage this message"
-          onPress={onActions}
-          onLongPress={onActions}
+          accessibilityState={{ selected }}
+          onPress={() => onActions(bubble)}
+          onLongPress={() => onActions(bubble)}
+          delayLongPress={320}
           style={({ pressed }) => [s.stack, pressed && { opacity: 0.8 }]}
         >
-          <View style={[s.bubble, mine ? s.mine : s.theirs]}>
+          <View
+            ref={bubble}
+            collapsable={false}
+            style={[
+              s.bubble,
+              mine ? s.mine : s.theirs,
+              selected && { borderColor: C.sun },
+            ]}
+          >
             {!!row.replyTo && (
               <Quote
                 planId={plan.id}

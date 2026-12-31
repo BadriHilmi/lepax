@@ -279,7 +279,9 @@ When the latest message is visible in the active chat, the app saves its timesta
 
 Use the current **firestore.rules** for these actions. The earlier rules still permit plain messages and previews but reject these new writes. No new indexes are needed.
 
-Tap a message to choose a reaction or reply. Each member can leave one reaction per message, change it or select it again to remove it. Reactions are associated with account IDs and visible to chat members. They do not change the message timestamp or trigger unread badges.
+Hold a message to show quick reactions. Tap **+** to browse or search all emoji. The chat header has **Reply** and, for your messages, **Delete message**. Tap outside to dismiss. Each member can leave one reaction per message, change it or select it again to remove it. Reactions are associated with account IDs and visible to chat members. They do not change the message timestamp or trigger unread badges.
+
+The original six emoji keep their string keys. Additional emoji use permanent one-based IDs in `constants/reactionEmoji.js`. Append new entries only and update the upper bound in Firestore rules and tests. Older clients only display the six original choices.
 
 Replies store the original message ID. A quote uses the live message in the room when available. A quote outside the latest 50 messages can incur an additional Firestore read. If the original disappears while you are composing, cancel the reply to send the draft as a standalone message.
 

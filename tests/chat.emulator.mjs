@@ -135,6 +135,20 @@ export async function checkPlanChat(host, guest, outsider, profile, values) {
   assert.deepEqual((await getDocFromServer(hostView)).data().reactions, {
     [host.uid]: "love",
   });
+  for (const key of [1, 3957]) {
+    await react(guest, key);
+    assert.equal(
+      (await getDocFromServer(hostView)).data().reactions[guest.uid],
+      key,
+    );
+    await react(guest, key);
+    assert.deepEqual((await getDocFromServer(hostView)).data().reactions, {
+      [host.uid]: "love",
+    });
+  }
+  for (const bad of [0, -1, 3958, 1.5, "1", null, true, ["like"]])
+    await denied(updateDoc(guestView, { ["reactions." + guest.uid]: bad }));
+  await denied(updateDoc(guestView, { ["reactions." + host.uid]: 1 }));
   await denied(updateDoc(guestView, { reactions: {} }));
   await denied(updateDoc(guestView, { ["reactions." + host.uid]: "wow" }));
   await denied(updateDoc(guestView, { ["reactions." + guest.uid]: "invalid" }));

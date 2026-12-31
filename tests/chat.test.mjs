@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
 import {
+  ALL_REACTIONS,
+  quickReactions,
+  reactionPosition,
   canChat,
   chatBottomInset,
   chatPreview,
@@ -121,6 +125,57 @@ test("reaction chips group members and highlight only my reaction without an unr
   );
   assert.deepEqual(reactionSummary(row, "going"), []);
   assert.equal(chatPreview(reacted, "going", messageCursor(row)).unread, false);
+});
+
+test("the picker preserves all persisted emoji IDs, including legacy keys", () => {
+  const catalog = ALL_REACTIONS.filter(({ key }) => typeof key === "number");
+  assert.equal(catalog.length, 3957);
+  assert.equal(
+    new Set(ALL_REACTIONS.map((item) => item.emoji)).size,
+    ALL_REACTIONS.length,
+  );
+  const glyphs = catalog.map((item) => item.emoji);
+  // Existing IDs must still resolve to the same emoji if the catalog grows.
+  assert.equal(
+    createHash("sha256")
+      .update(JSON.stringify(glyphs.slice(0, 3957)))
+      .digest("hex"),
+    "893b35451420de501e4498cb43ec358eea5f4638569461b9a0398e294c838de4",
+  );
+  assert.equal(ALL_REACTIONS.find((item) => item.emoji === "❤️").key, "love");
+  for (const emoji of ["🇲🇾", "🫶🏽", "👨‍👩‍👧‍👦", "🎉"]) {
+    const { key } = catalog.find((item) => item.emoji === emoji);
+    assert.equal(quickReactions(key).at(-1).emoji, emoji);
+    const message = {
+      reactions: { a: key, b: key, c: "like", d: 3958, e: "1" },
+    };
+    const summary = reactionSummary(message, "a");
+    assert.equal(summary.length, 2);
+    assert.deepEqual(summary[0], { ...catalog[key - 1], mine: true, count: 2 });
+  }
+});
+
+test("reaction bar stays near the selected bubble and inside the visible thread", () => {
+  const frame = { width: 410, height: 560 };
+  const top = { x: 12, y: 4, width: 70, height: 48 };
+  assert.deepEqual(reactionPosition(frame, top, false, false), {
+    left: 12,
+    top: 60,
+    width: 348,
+    height: 56,
+  });
+  const bottom = { ...top, x: 328, y: 510 };
+  assert.deepEqual(reactionPosition(frame, bottom, true, false), {
+    left: 50,
+    top: 446,
+    width: 348,
+    height: 56,
+  });
+  const small = { width: 320, height: 184 };
+  assert.deepEqual(
+    reactionPosition(small, { ...top, height: 580 }, false, true),
+    { left: 8, top: 0, width: 304, height: 184 },
+  );
 });
 
 test("deleted previews never show the old text or flag the deletion as unread", () => {

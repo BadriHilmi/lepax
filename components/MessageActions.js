@@ -1,11 +1,14 @@
-import { useRef, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
-import AppSheet from "./ui/AppSheet";
-import AppButton from "./ui/AppButton";
-import AppLoader from "./ui/AppLoader";
-import { db } from "../firebase/config";
-import { reactToMessage, removeMessage } from "../firebase/chat";
-import { REACTIONS } from "../utils/chat";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  FlatList,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { ChevronLeft, Plus, Search } from "lucide-react-native";
+import { ALL_REACTIONS, quickReactions, reactionPosition } from "../utils/chat";
 import {
   C,
   Families,
@@ -13,190 +16,218 @@ import {
   Spacing,
   Touch,
   BorderRadius,
-  Brutalist,
 } from "../constants/theme";
+import AppLoader from "./ui/AppLoader";
 
+// This view is a sibling of the inverted list, so both the bubble and the
+// available space must be measured in the same window coordinates.
 export default function MessageActions({
-  planId,
-  row,
-  uid,
+  target,
+  rows,
+  outgoing,
+  reaction,
+  pending,
   connected,
-  onReply,
-  onClose,
+  expanded,
+  onExpand,
+  onDismiss,
+  onReact,
 }) {
-  const [confirming, setConfirming] = useState(false);
-  const [pending, setPending] = useState(null);
-  const [error, setError] = useState("");
-  const locked = useRef(false);
-  const mine = row.senderId === uid;
-  const reaction = row.reactions?.[uid];
+  const layer = useRef(null);
+  const [frame, setFrame] = useState(null);
+  const [bubble, setBubble] = useState(null);
+  const [query, setQuery] = useState("");
+  const grid = useRef(null);
+
+  useLayoutEffect(() => {
+    if (!frame) return;
+    let active = true;
+    layer.current?.measureInWindow((left, top) => {
+      target.current?.measureInWindow((x, y, width, height) => {
+        if (active && width && height)
+          setBubble({ x: x - left, y: y - top, width, height });
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [target, rows, frame]);
+
+  const results = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    if (!term) return ALL_REACTIONS;
+    return ALL_REACTIONS.filter(
+      ({ label, emoji }) =>
+        label.toLowerCase().includes(term) || emoji.includes(term),
+    );
+  }, [query]);
+
   const disabled = !!pending || !connected;
-
-  function close() {
-    if (locked.current) return;
-    if (!confirming) return onClose();
-    setConfirming(false);
-    setError("");
-  }
-
-  async function apply(action) {
-    if (locked.current || disabled) return;
-    locked.current = true;
-    setPending(action);
-    setError("");
-    try {
-      if (action === "delete") await removeMessage(db, planId, row.id, uid);
-      else await reactToMessage(db, planId, row.id, uid, action);
-      onClose();
-    } catch {
-      setError(
-        action === "delete"
-          ? "Couldn’t delete the message. Try again."
-          : "Couldn’t update your reaction. Try again.",
-      );
-    } finally {
-      locked.current = false;
-      setPending(null);
-    }
+  const position =
+    frame && bubble && reactionPosition(frame, bubble, outgoing, expanded);
+  function choice(item) {
+    const { key, emoji, label } = item;
+    const selected = key === reaction;
+    return (
+      <Pressable
+        key={key}
+        accessibilityRole="button"
+        accessibilityLabel={selected ? "Remove " + label + " reaction" : label}
+        accessibilityState={{ selected, disabled, busy: pending === key }}
+        disabled={disabled}
+        onPress={() => onReact(key)}
+        style={({ pressed }) => [
+          s.choice,
+          selected && s.selected,
+          pressed && s.pressed,
+        ]}
+      >
+        {pending === key ? (
+          <AppLoader color={C.surface} />
+        ) : (
+          <Text allowFontScaling={false} style={s.emoji}>
+            {emoji}
+          </Text>
+        )}
+      </Pressable>
+    );
   }
 
   return (
-    <AppSheet
-      title={
-        confirming
-          ? "Delete message?"
-          : mine
-            ? "Your message"
-            : "@" + row.username
-      }
-      page={String(confirming)}
-      onClose={close}
-      footer={
-        confirming ? (
-          <>
-            <AppButton
-              label="Cancel"
-              variant="secondary"
-              onPress={close}
-              disabled={!!pending}
-            />
-            <AppButton
-              label="Delete for everyone"
-              variant="danger"
-              onPress={() => apply("delete")}
-              disabled={disabled}
-              loading={pending === "delete"}
-              loadingLabel="Deleting…"
-            />
-          </>
-        ) : (
-          <>
-            <AppButton label="Reply" onPress={onReply} disabled={!!pending} />
-            {mine && (
-              <AppButton
-                label="Delete message"
-                variant="secondary"
-                disabled={disabled}
-                onPress={() => {
-                  setError("");
-                  setConfirming(true);
-                }}
-              />
-            )}
-          </>
-        )
-      }
+    <View
+      ref={layer}
+      collapsable={false}
+      style={StyleSheet.absoluteFill}
+      onLayout={(event) => setFrame(event.nativeEvent.layout)}
     >
-      <Text style={s.quote} selectable numberOfLines={3}>
-        {row.text}
-      </Text>
-      {confirming ? (
-        <Text style={s.note}>
-          This removes the text and reactions for everyone. Replies will stay in
-          the chat. You can’t undo this.
-        </Text>
-      ) : (
-        <View style={s.stack}>
-          <Text style={s.note}>
-            {reaction
-              ? "Tap your reaction again to remove it."
-              : "React to this message"}
-          </Text>
-          <View style={s.choices}>
-            {REACTIONS.map(({ key, emoji, label }) => (
-              <Pressable
-                key={key}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  reaction === key ? "Remove " + label + " reaction" : label
+      <Pressable
+        accessible={false}
+        style={StyleSheet.absoluteFill}
+        onPress={onDismiss}
+      />
+      {position && (
+        <View style={[s.float, position, expanded ? s.picker : s.bar]}>
+          {expanded ? (
+            <>
+              <View style={s.search}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Quick reactions"
+                  style={Touch.icon}
+                  onPress={() => {
+                    setQuery("");
+                    onExpand(false);
+                  }}
+                >
+                  <ChevronLeft size={24} color={C.surface} />
+                </Pressable>
+                <Search size={17} color={C.sand} />
+                <TextInput
+                  value={query}
+                  placeholder="Search emoji"
+                  accessibilityLabel="Search emoji"
+                  placeholderTextColor={C.sand}
+                  autoCorrect={false}
+                  autoCapitalize="none"
+                  style={s.input}
+                  maxLength={60}
+                  onChangeText={(value) => {
+                    grid.current?.scrollToOffset({
+                      offset: 0,
+                      animated: false,
+                    });
+                    setQuery(value);
+                  }}
+                />
+              </View>
+              <FlatList
+                ref={grid}
+                data={results}
+                numColumns={7}
+                keyboardShouldPersistTaps="always"
+                keyExtractor={(item) => String(item.key)}
+                initialNumToRender={6}
+                windowSize={3}
+                renderItem={({ item }) => choice(item)}
+                ListEmptyComponent={
+                  <Text style={s.empty}>No matching emoji</Text>
                 }
-                accessibilityState={{
-                  selected: reaction === key,
-                  disabled,
-                  busy: pending === key,
-                }}
+              />
+            </>
+          ) : (
+            <>
+              {quickReactions(reaction).map(choice)}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="More emoji"
                 disabled={disabled}
-                onPress={() => apply(key)}
-                style={({ pressed }) => [
-                  s.choice,
-                  reaction === key && s.selected,
-                  pressed && s.pressed,
-                ]}
+                onPress={() => onExpand(true)}
+                style={({ pressed }) => [s.choice, pressed && s.pressed]}
               >
-                {pending === key ? (
-                  <AppLoader />
-                ) : (
-                  <Text style={s.emoji}>{emoji}</Text>
-                )}
+                <View style={s.plus}>
+                  <Plus size={23} strokeWidth={2.5} color={C.ink} />
+                </View>
               </Pressable>
-            ))}
-          </View>
+            </>
+          )}
         </View>
       )}
-      {(!connected || !!error) && (
-        <Text accessibilityRole="alert" style={s.error}>
-          {connected ? error : "Reconnect to react or delete."}
-        </Text>
-      )}
-    </AppSheet>
+    </View>
   );
 }
 
 const s = StyleSheet.create({
-  quote: {
-    backgroundColor: C.mint,
-    color: C.primaryDark,
-    fontFamily: Families.semibold,
-    fontSize: Typography.lg,
-    padding: Spacing.md,
-    borderRadius: BorderRadius.lg,
+  float: {
+    position: "absolute",
+    backgroundColor: C.ink,
+    padding: Spacing.xs,
+    shadowColor: C.ink,
+    shadowOpacity: 0.23,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 7,
   },
-  stack: { gap: Spacing.sm },
-  note: { color: C.ink, fontFamily: Families.medium, fontSize: Typography.md },
-  choices: {
+  bar: {
     flexDirection: "row",
-    flexWrap: "wrap",
-    justifyContent: "center",
-    gap: Spacing.xs,
-  },
-  choice: {
-    ...Touch.action,
     alignItems: "center",
-    borderRadius: BorderRadius.xl,
-    borderWidth: Brutalist.borderWidth,
-    borderColor: C.border,
-    backgroundColor: C.surface,
+    borderRadius: BorderRadius.full,
+  },
+  picker: { borderRadius: Spacing.xl },
+  search: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderBottomWidth: 1,
+    borderColor: "#ffffff33",
+  },
+  input: {
+    flex: 1,
+    height: 48,
+    paddingHorizontal: Spacing.sm,
+    color: C.surface,
+    fontSize: Typography.xl,
+    fontFamily: Families.medium,
+  },
+  empty: { color: C.sand, textAlign: "center", marginTop: Spacing.lg },
+  choice: {
+    width: "14.2857%",
+    height: 46,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: BorderRadius.full,
+  },
+  emoji: { fontSize: 27, includeFontPadding: false, color: C.surface },
+  plus: {
+    backgroundColor: C.sand,
+    borderRadius: BorderRadius.full,
+    width: 33,
+    height: 33,
+    justifyContent: "center",
+    alignItems: "center",
   },
   selected: {
-    borderColor: C.ink,
-    backgroundColor: C.sun,
-    ...Brutalist.btnShadow,
+    backgroundColor: C.primary,
+    borderWidth: 1.5,
+    borderColor: C.aqua,
   },
-  pressed: { backgroundColor: C.sand },
-  emoji: { fontSize: Typography.huge },
-  error: {
-    color: C.errorText,
-    fontFamily: Families.semibold,
-    fontSize: Typography.md,
-  },
+  pressed: { backgroundColor: "#ffffff33", transform: [{ scale: 1.08 }] },
 });

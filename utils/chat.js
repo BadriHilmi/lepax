@@ -1,3 +1,5 @@
+import { reactionEmoji } from "../constants/reactionEmoji.js";
+
 export const MESSAGE_LIMIT = 500;
 export const CHAT_WINDOW = 50;
 
@@ -32,14 +34,50 @@ export const REACTIONS = [
   { key: "wow", emoji: "😮", label: "Wow" },
 ];
 
+// Keep existing keys for the six shortcuts, including when selected via search.
+export const ALL_REACTIONS = [
+  ...REACTIONS,
+  ...reactionEmoji.map(([emoji, label], index) => ({
+    key: index + 1,
+    emoji,
+    label,
+  })),
+];
+const byKey = new Map(ALL_REACTIONS.map((item) => [item.key, item]));
+
+export function quickReactions(key) {
+  const current = byKey.get(key);
+  return current && typeof key === "number"
+    ? [...REACTIONS.slice(0, -1), current]
+    : REACTIONS;
+}
+
 export function reactionSummary(row, uid) {
   if (row.deletedAt) return [];
-  const values = Object.values(row.reactions ?? {});
-  return REACTIONS.map((reaction) => ({
-    ...reaction,
-    mine: row.reactions?.[uid] === reaction.key,
-    count: values.filter((value) => value === reaction.key).length,
-  })).filter((reaction) => reaction.count > 0);
+  const counts = new Map();
+  for (const key of Object.values(row.reactions ?? {})) {
+    if (byKey.has(key)) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return Array.from(counts, ([key, count]) => ({
+    ...byKey.get(key),
+    count,
+    mine: row.reactions?.[uid] === key,
+  }));
+}
+
+export function reactionPosition(frame, bubble, outgoing, expanded) {
+  const width = Math.min(348, frame.width - 16);
+  const height = Math.min(expanded ? 284 : 56, frame.height);
+  const edge = outgoing ? bubble.x + bubble.width - width : bubble.x;
+  const above = bubble.y - height - 8;
+  const below = bubble.y + bubble.height + 8;
+  const top = above >= 0 || bubble.y > frame.height - below ? above : below;
+  return {
+    width,
+    height,
+    left: Math.max(8, Math.min(edge, frame.width - width - 8)),
+    top: Math.max(0, Math.min(top, frame.height - height)),
+  };
 }
 
 export function canChat(plan, uid) {

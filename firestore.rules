@@ -260,7 +260,9 @@ service cloud.firestore {
           let reactions = request.resource.data.get("reactions", {});
           return onlyChanges(["reactions"]) && reactions is map
             && reactions.diff(resource.data.get("reactions", {})).affectedKeys().hasOnly([uid])
-            && (!(uid in reactions) || reactions[uid] in ["like", "love", "laugh", "fire", "sad", "wow"]);
+            // Six original shortcuts or a 1-based ID in constants/reactionEmoji.js.
+            && (!(uid in reactions) || reactions[uid] in ["like", "love", "laugh", "fire", "sad", "wow"]
+              || (reactions[uid] is int && reactions[uid] >= 1 && reactions[uid] <= 3957));
         }
 
         // Keep the original ID and ordering, but erase the contents for everyone.
